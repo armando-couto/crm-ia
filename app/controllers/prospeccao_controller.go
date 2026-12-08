@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/armando-couto/crm-ia/app/models"
@@ -161,6 +162,76 @@ func ProspeccaoCatalogo(ctx iris.Context) {
 	_, _ = ctx.Write(out)
 }
 
+// ProspeccaoMunicipioProximo: GET /prospeccao/municipios/proximo?lat=&lon= →
+// { codigo, nome, uf, distancia_km } (botão "usar meu local" do filtro por raio).
+func ProspeccaoMunicipioProximo(ctx iris.Context) {
+	lat, errLat := strconv.ParseFloat(strings.TrimSpace(ctx.URLParam("lat")), 64)
+	lon, errLon := strconv.ParseFloat(strings.TrimSpace(ctx.URLParam("lon")), 64)
+	if errLat != nil || errLon != nil || !models.CoordenadaValida(lat, lon) {
+		prospCtlInvalido(ctx, "informe lat e lon válidos (graus decimais)")
+		return
+	}
+	m, err := services.PlataformaMunicipioProximo(ctx.Request().Context(), lat, lon)
+	if err != nil {
+		prospCtlFalha(ctx, err)
+		return
+	}
+	ctx.JSON(m)
+}
+
+// EntidadeBuscaProspeccao é a entidade da trilha para buscas sensíveis na base.
+const EntidadeBuscaProspeccao = "busca_prospeccao"
+
+// Janela em que a mesma busca por sócio, do mesmo usuário, gera uma só
+// entrada na trilha: a contagem ao vivo e a prévia repetem o filtro a cada
+// ajuste da tela.
+const janelaAuditoriaSocio = 10 * time.Minute
+
+var (
+	auditoriaSocioMu    sync.Mutex
+	auditoriaSocioVista = map[string]time.Time{}
+)
+
+// prospCtlAuditarSocio registra na trilha a busca de empresas pelo nome de um
+// sócio (dado público, mas de pessoa). onde: "contagem", "previa" ou "lista".
+// A mesma busca do mesmo usuário na mesma rota volta a ser gravada só depois
+// da janela; criar lista sempre grava (vem no detalhe da auditoria da lista).
+func prospCtlAuditarSocio(ctx iris.Context, f models.ProspFiltros, onde string) {
+	if !f.UsaSocioNome() {
+		return
+	}
+	uid, _ := prospCtlUsuario(ctx)
+	chave := fmt.Sprintf("%d|%s|%s", uid, onde, strings.ToLower(f.SocioNome))
+	agora := time.Now()
+	auditoriaSocioMu.Lock()
+	if visto, ok := auditoriaSocioVista[chave]; ok && agora.Sub(visto) < janelaAuditoriaSocio {
+		auditoriaSocioMu.Unlock()
+		return
+	}
+	if len(auditoriaSocioVista) >= 5000 {
+		for k, v := range auditoriaSocioVista {
+			if agora.Sub(v) >= janelaAuditoriaSocio {
+				delete(auditoriaSocioVista, k)
+			}
+		}
+		if len(auditoriaSocioVista) >= 5000 {
+			auditoriaSocioVista = map[string]time.Time{}
+		}
+	}
+	auditoriaSocioVista[chave] = agora
+	auditoriaSocioMu.Unlock()
+	prospCtlAuditar(ctx, models.AuditConsulta, EntidadeBuscaProspeccao, 0,
+		fmt.Sprintf("buscou empresas pelo sócio %q (%s)", f.SocioNome, onde),
+		map[string]any{"socio_nome": f.SocioNome, "onde": onde, "filtros": f})
+}
+
+// limparAuditoriaSocio esvazia a memória da janela (testes).
+func limparAuditoriaSocio() {
+	auditoriaSocioMu.Lock()
+	auditoriaSocioVista = map[string]time.Time{}
+	auditoriaSocioMu.Unlock()
+}
+
 // ProspeccaoContagem: POST /prospeccao/contagem { filtros, segmento_id? } → Contagem.
 func ProspeccaoContagem(ctx iris.Context) {
 	var req struct {
@@ -176,6 +247,7 @@ func ProspeccaoContagem(ctx iris.Context) {
 		prospCtlInvalido(ctx, err.Error())
 		return
 	}
+	prospCtlAuditarSocio(ctx, req.Filtros, "contagem")
 	c, err := services.PlataformaContagemComCache(ctx.Request().Context(), req.Filtros)
 	if err != nil {
 		prospCtlFalha(ctx, err)
@@ -211,6 +283,7 @@ func ProspeccaoPrevia(ctx iris.Context) {
 		prospCtlInvalido(ctx, err.Error())
 		return
 	}
+	prospCtlAuditarSocio(ctx, req.Filtros, "previa")
 	p, err := services.PlataformaPrevia(ctx.Request().Context(), req.Filtros, req.Ordem, 0)
 	if err != nil {
 		prospCtlFalha(ctx, err)
@@ -449,6 +522,10 @@ func CreateProspLista(ctx iris.Context) {
 	resumoAud := fmt.Sprintf("pediu a lista de prospecção %q com %d empresas", lista.Nome, lista.QuantidadePedida)
 	if lista.IncluirPF {
 		resumoAud += " (incluindo pessoa física)"
+	}
+	if lista.Filtros.UsaSocioNome() {
+		detalhes["socio_nome"] = lista.Filtros.SocioNome
+		resumoAud += fmt.Sprintf(" buscando pelo sócio %q", lista.Filtros.SocioNome)
 	}
 	prospCtlAuditar(ctx, models.AuditCreate, services.EntidadeListaProspeccao, lista.ID, resumoAud, detalhes)
 

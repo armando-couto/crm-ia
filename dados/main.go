@@ -29,7 +29,7 @@ func main() {
 	soHealthcheck := flag.Bool("healthcheck", false, "consulta /saude e sai (usado pelo Docker)")
 	soMigrar := flag.Bool("migrate", false, "aplica as migrações e sai")
 	soCarga := flag.Bool("carga", false, "roda uma carga (ou monta a amostra) e sai")
-	fonte := flag.String("fonte", carga.FonteTudo, "com -carga: cnpj, pgfn ou tudo")
+	fonte := flag.String("fonte", carga.FonteTudo, "com -carga: cnpj, pgfn, regimes ou tudo")
 	flag.Parse()
 	if *soHealthcheck {
 		os.Exit(healthcheck())

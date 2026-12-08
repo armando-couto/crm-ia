@@ -43,7 +43,10 @@ Notação TypeScript só para descrever o JSON. `string` de data é `AAAA-MM-DD`
 
 ```ts
 type Porte = 'me' | 'epp' | 'demais' | 'nao_informado'          // Receita 01, 03, 05, 00
-type Ordem = 'relevancia' | 'recentes' | 'antigas' | 'capital_desc' | 'divida_desc' | 'aleatoria'
+type Ordem = 'relevancia' | 'recentes' | 'antigas' | 'capital_desc' | 'capital_asc' | 'divida_desc'
+  | 'municipio' | 'razao' | 'aleatoria'      // relevancia aparece na tela como "Melhores contatos"
+type Regime = 'simples' | 'excluido_simples' | 'fora_simples'                       // arquivo do Simples
+  | 'lucro_real' | 'lucro_presumido' | 'lucro_arbitrado' | 'imune_isenta'           // "Regimes Tributários" da Receita (ano mais recente por raiz)
 
 interface Filtros {
   ufs?: string[]                 // "CE", "SP"
@@ -73,8 +76,20 @@ interface Filtros {
   ceps?: string[]                // 8 dígitos ou prefixo (mínimo 3)
   nome?: string                  // contém na razão social ou no nome fantasia (mínimo 3 letras)
   cnpjs?: string[]               // lista específica (até 5.000)
+  regimes?: Regime[]             // OU entre os regimes
+  logradouro?: string            // contém, sem acento e sem caixa, em tipo + logradouro (mínimo 3 letras; "Av."/"R." viram o tipo por extenso)
+  numero?: string                // igual, só junto com logradouro
+  raio_km?: number               // 1 a 300, junto com raio_municipio: sedes a até raio_km da sede do centro (haversine)
+  raio_municipio?: number        // código da Receita do município do centro
+  habitantes_min?: number        // população do município (IBGE)
+  habitantes_max?: number
+  com_fixo?: boolean             // ao menos um telefone fixo (indefinido conta como fixo)
+  email_tipo?: 'corporativo' | 'pessoal'   // pessoal = domínio de webmail gratuito (gmail, hotmail, outlook, yahoo, bol, uol...)
+  socio_nome?: string            // algum sócio cujo nome contém o texto (mínimo 3 letras; o app audita a busca)
 }
 ```
+
+Regras dos filtros da pesquisa ampliada: o raio conta como lugar (dispensa UF, município e CNAE) e pode cruzar UFs; `nome`, `logradouro`, `socio_nome`, `bairros` e `ceps` exigem `municipios`, raio ou CNAE no mesmo filtro; faixas numéricas (`capital_*`, `divida_*`, `habitantes_*`) com mínimo acima do máximo respondem 422 `filtro_invalido`. Faturamento e equipe não existem nos dados públicos: não são filtro (só aparecem depois do enriquecimento).
 
 Regras de `Filtros`: é obrigatório ao menos um entre `ufs`, `municipios`, `cnaes`, `cnae_prefixos` e `cnpjs` (422 sem isso). Campo ausente, vazio ou `todos`/`todas` não filtra. Situação cadastral não é filtro: a base só tem ativas.
 
@@ -115,6 +130,7 @@ interface Empresa {
   divida: Divida | null
   qualidade: number              // 0 a 100, qualidade do contato calculada na carga
   referencia: string             // "2026-11"
+  regime: Regime | null          // lucro_* / imune_isenta (regimes da Receita), senão a situação no Simples
 }
 interface EmpresaPrevia {        // prévia gratuita: sem contato e sem nomes de sócios
   cnpj: string; razao_social: string; nome_fantasia: string
@@ -122,6 +138,7 @@ interface EmpresaPrevia {        // prévia gratuita: sem contato e sem nomes de
   municipio: string; uf: string; pessoa_fisica: boolean; mei: boolean
   tem_celular: boolean; tem_telefone: boolean; tem_email: boolean; tem_divida: boolean
   socios_qtd: number; qualidade: number
+  regime: Regime | null
 }
 interface Contagem {
   total: number
@@ -190,7 +207,8 @@ Recorte opcional: `DADOS_UFS` (lista de UFs; vazio = Brasil) reduz disco e tempo
 | `GET /saude` | — | `{"status":"ok"}` (sem token) |
 | `GET /v1/situacao` | — | `Situacao` |
 | `GET /v1/catalogos/cnaes` | `q`, `limite` (≤ 50) | `{ itens: { codigo: number; descricao: string }[] }` (busca por texto sem acento ou por prefixo de código) |
-| `GET /v1/catalogos/municipios` | `uf`, `q`, `limite` (≤ 50) | `{ itens: { codigo: number; nome: string; uf: string; empresas: number }[] }` (ordenado por `empresas` desc) |
+| `GET /v1/catalogos/municipios` | `uf`, `q`, `limite` (≤ 50) | `{ itens: { codigo: number; nome: string; uf: string; empresas: number; habitantes: number \| null; lat: number \| null; lon: number \| null }[] }` (ordenado por `empresas` desc) |
+| `GET /v1/municipios/proximo` | `lat`, `lon` | `{ codigo: number; nome: string; uf: string; distancia_km: number }` (sede mais perto do ponto; 422 com coordenada inválida) |
 | `GET /v1/catalogos/naturezas` | — | `{ itens: { codigo: number; descricao: string; pessoa_fisica: boolean }[] }` |
 | `GET /v1/catalogos/ufs` | — | `{ itens: { uf: string; nome: string; empresas: number }[] }` |
 | `POST /v1/empresas/contagem` | `{ filtros }` | `Contagem` |
@@ -241,6 +259,7 @@ Prefixo `/painel/api/empresas/{slug}/prospeccao`. Erros respondem **com as duas 
 |---|---|---|
 | `GET ""` | resumo | `ResumoPlataforma` |
 | `GET /catalogos/{nome}` | repassa a consulta | igual ao `dados` |
+| `GET /municipios/proximo` | confere `lat`/`lon` (422 `filtro_invalido`) e repassa; grátis | igual ao `dados` |
 | `POST /contagem` | repassa; limite de 120 por minuto por cliente | `Contagem` |
 | `POST /previa` | repassa (≤ 25) | `{ itens: EmpresaPrevia[] }` |
 | `POST /candidatos` | repassa (≤ 5.000 por chamada) | igual ao `dados` |
@@ -316,6 +335,7 @@ Leitura exige `prospecting.view`; escrita, `prospecting.manage`. Erros `{"error"
 |---|---|
 | `GET /prospeccao` | `ResumoPlataforma` (com `habilitada: false` e `motivo` quando o ambiente não tem painel configurado) |
 | `GET /prospeccao/catalogos/{nome}` | repasse (cache de 1 h no app) |
+| `GET /prospeccao/municipios/proximo?lat=&lon=` | município mais perto (botão "usar meu local"; `prospecting.view`) |
 | `POST /prospeccao/contagem` `{ filtros }` | `Contagem` |
 | `POST /prospeccao/previa` `{ filtros, ordem? }` | `{ itens: EmpresaPrevia[] }` |
 

@@ -19,3 +19,6 @@ painel/.env.production
 infra/postgres/.env.production
 backups/
 tunel.log
+
+# Vídeos e capturas de referência (não vão para o Git)
+referencias/

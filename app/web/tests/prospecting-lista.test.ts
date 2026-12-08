@@ -252,7 +252,7 @@ describe('tela da lista de prospecção', () => {
     responder = respostasPadrao((_m, caminho) => {
       if (caminho.startsWith('/prospeccao/listas/3/itens?'))
         return {
-          data: [item(1, { pessoa_fisica: true, tem_divida: true, tem_whatsapp: true, contato_compartilhado: true })],
+          data: [item(1, { pessoa_fisica: true, tem_divida: true, tem_whatsapp: true, contato_compartilhado: true, regime: 'lucro_presumido' })],
           pagination: { page: 1, per_page: 50, total: 1 }
         }
       return undefined
@@ -270,7 +270,7 @@ describe('tela da lista de prospecção', () => {
     const linha = wrapper.find('tbody tr')
     expect(linha.text()).toContain('Empresa 1')
     expect(linha.text()).toContain('(85) 99999-0001')
-    for (const selo of ['PF', 'dívida', 'WhatsApp', 'contador']) expect(linha.text()).toContain(selo)
+    for (const selo of ['PF', 'dívida', 'WhatsApp', 'contador', 'Lucro Presumido']) expect(linha.text()).toContain(selo)
 
     await wrapper.find('.nota').trigger('mouseenter')
     expect(wrapper.find('.motivos').text()).toContain('+35 celular próprio')
@@ -415,6 +415,7 @@ describe('tela da lista de prospecção', () => {
             email_tipo: 'corporativo',
             socios: [{ nome: 'MARIA EXEMPLO', qualificacao: 'Sócio-Administrador', desde: '2019-03-01', tipo: 'pf', documento: '***123456**' }],
             divida: { total: 15000, inscricoes: 2, em_cobranca: 10000, regular: 5000, tipos: ['geral'], ajuizada: false, mais_antiga: '2021-01-01', referencia: '2026-T3' },
+            regime: 'lucro_real',
             qualidade: 60,
             referencia: '2026-11'
           },
@@ -448,6 +449,8 @@ describe('tela da lista de prospecção', () => {
     expect(gaveta).toContain('demonstração')
     expect(gaveta).toContain('Referência 2026-T3')
     expect(gaveta).toContain('***123456**')
+    // O regime da Receita prevalece sobre a situação no Simples.
+    expect(gaveta).toContain('Lucro Real')
     wrapper.unmount()
   })
 

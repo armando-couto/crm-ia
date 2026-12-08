@@ -17,6 +17,9 @@ import (
 const (
 	CNPJURLPadrao = "https://arquivos.receitafederal.gov.br/public.php/dav/files/YggdBLfdninEJX9/"
 	PGFNURLPadrao = "https://dadosabertos.pgfn.gov.br/"
+	// RegimesURLPadrao é o compartilhamento "Regimes Tributários" da Receita
+	// (conferido em 08/12/2026), recurso do mesmo conjunto do CNPJ.
+	RegimesURLPadrao = "https://arquivos.receitafederal.gov.br/public.php/dav/files/MPPfFit7g7zdA8C/"
 	// CatalogoCNPJPadrao é o conjunto "Cadastro Nacional da Pessoa Jurídica -
 	// CNPJ" no Portal de Dados Abertos (dados.gov.br). O recurso "Inscrições
 	// no CNPJ" dele aponta para a pasta da Receita.
@@ -39,6 +42,12 @@ type Config struct {
 	CatalogoCNPJ    string
 	ChaveDadosGovBR string
 	PGFNURL         string
+	// RegimesURL é a pasta WebDAV dos regimes tributários; vazia desliga a
+	// fonte (DADOS_REGIMES_URL=desligado). RegimesURLFixa diz que
+	// DADOS_REGIMES_URL foi definida: o catálogo do dados.gov.br não é
+	// consultado.
+	RegimesURL     string
+	RegimesURLFixa bool
 	// DirTrabalho guarda os zips baixados até a troca de base.
 	DirTrabalho string
 	// CargaAutomatica confere as fontes na subida e a cada IntervaloCarga.
@@ -80,6 +89,8 @@ func Carregar() (Config, error) {
 		CatalogoCNPJ:           texto("DADOS_CATALOGO_CNPJ", CatalogoCNPJPadrao),
 		ChaveDadosGovBR:        texto("DADOS_GOVBR_CHAVE", ""),
 		PGFNURL:                comBarra(texto("DADOS_PGFN_URL", PGFNURLPadrao)),
+		RegimesURL:             enderecoRegimes(texto("DADOS_REGIMES_URL", RegimesURLPadrao)),
+		RegimesURLFixa:         strings.TrimSpace(os.Getenv("DADOS_REGIMES_URL")) != "",
 		DirTrabalho:            texto("DADOS_DIR_TRABALHO", "/trabalho"),
 		CargaAutomatica:        booleano("DADOS_CARGA_AUTOMATICA", true),
 		IntervaloCarga:         duracao("DADOS_CARGA_INTERVALO", 6*time.Hour),
@@ -125,6 +136,14 @@ func listaUFs(v string) ([]string, error) {
 	}
 	sort.Strings(saida)
 	return saida, nil
+}
+
+// enderecoRegimes aceita "desligado" para tirar a fonte dos regimes do ciclo.
+func enderecoRegimes(u string) string {
+	if strings.EqualFold(u, "desligado") {
+		return ""
+	}
+	return comBarra(u)
 }
 
 func comBarra(u string) string {

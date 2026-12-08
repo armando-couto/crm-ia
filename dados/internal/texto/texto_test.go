@@ -1,6 +1,9 @@
 package texto
 
-import "testing"
+import (
+	"sort"
+	"testing"
+)
 
 func TestLimpa(t *testing.T) {
 	casos := map[string]string{
@@ -126,6 +129,24 @@ func TestEmail(t *testing.T) {
 		if g := TipoEmail(e); g != s {
 			t.Errorf("TipoEmail(%q) = %q, esperado %q", e, g, s)
 		}
+	}
+}
+
+func TestEmailPessoal(t *testing.T) {
+	for _, e := range []string{"jose@gmail.com", "Maria@HOTMAIL.com.br", "x@bol.com.br", "y@uol.com.br", "z@terra.com.br", "a@live.com",
+		"b@icloud.com", "c@ig.com.br", "d@globo.com", "e@outlook.com", "f@yahoo.com.br", "teste@webmail.exemplo.invalid"} {
+		if !EmailPessoal(e) {
+			t.Errorf("%s deveria ser pessoal", e)
+		}
+	}
+	for _, e := range []string{"contato@padaria.com.br", "fiscal@contabilidadeabc.com", "gmail@empresa.com", "", "sem-arroba", "x@exemplo.invalid"} {
+		if EmailPessoal(e) {
+			t.Errorf("%s deveria ser corporativo", e)
+		}
+	}
+	lista := ProvedoresGratuitos()
+	if len(lista) < 30 || !sort.StringsAreSorted(lista) {
+		t.Fatalf("provedores: %v", lista)
 	}
 }
 

@@ -25,6 +25,7 @@ type Buscador interface {
 	CatalogoMunicipios(ctx context.Context, uf, q, codigos string, limite int) ([]busca.ItemMunicipio, error)
 	CatalogoNaturezas(ctx context.Context) ([]busca.ItemNatureza, error)
 	CatalogoUFs(ctx context.Context) ([]busca.ItemUF, error)
+	MunicipioProximo(ctx context.Context, lat, lon float64) (busca.MunicipioProximo, error)
 	Contar(ctx context.Context, f busca.Filtros) (busca.Contagem, error)
 	Previa(ctx context.Context, f busca.Filtros, ordem string, limite int) (busca.Previa, error)
 	Candidatos(ctx context.Context, f busca.Filtros, ordem, cursor string, limite int) (busca.Candidatos, error)
@@ -57,6 +58,7 @@ func (a *API) Rotas() http.Handler {
 	mux.HandleFunc("GET /v1/catalogos/municipios", a.autenticar(a.catalogoMunicipios))
 	mux.HandleFunc("GET /v1/catalogos/naturezas", a.autenticar(a.catalogoNaturezas))
 	mux.HandleFunc("GET /v1/catalogos/ufs", a.autenticar(a.catalogoUFs))
+	mux.HandleFunc("GET /v1/municipios/proximo", a.autenticar(a.municipioProximo))
 	mux.HandleFunc("POST /v1/empresas/contagem", a.autenticar(a.contagem))
 	mux.HandleFunc("POST /v1/empresas/previa", a.autenticar(a.previa))
 	mux.HandleFunc("POST /v1/empresas/candidatos", a.autenticar(a.candidatos))
@@ -209,6 +211,24 @@ func (a *API) catalogoUFs(w http.ResponseWriter, r *http.Request) {
 	responder(w, http.StatusOK, map[string]any{"itens": itens})
 }
 
+// municipioProximo responde o município mais perto de lat e lon (graus
+// decimais), para o botão "usar meu local".
+func (a *API) municipioProximo(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	lat, errLat := strconv.ParseFloat(strings.TrimSpace(q.Get("lat")), 64)
+	lon, errLon := strconv.ParseFloat(strings.TrimSpace(q.Get("lon")), 64)
+	if errLat != nil || errLon != nil {
+		erro(w, http.StatusUnprocessableEntity, "informe lat e lon em graus decimais")
+		return
+	}
+	m, err := a.busca.MunicipioProximo(r.Context(), lat, lon)
+	if err != nil {
+		falha(w, r, err)
+		return
+	}
+	responder(w, http.StatusOK, m)
+}
+
 type pedidoBusca struct {
 	Filtros busca.Filtros `json:"filtros"`
 	Ordem   string        `json:"ordem"`
@@ -305,10 +325,8 @@ func (a *API) iniciarCarga(w http.ResponseWriter, r *http.Request) {
 	if !corpo(w, r, &p) {
 		return
 	}
-	switch p.Fonte {
-	case carga.FonteCNPJ, carga.FontePGFN, carga.FonteTudo:
-	default:
-		erro(w, http.StatusUnprocessableEntity, "fonte deve ser cnpj, pgfn ou tudo")
+	if !carga.FonteValida(p.Fonte) {
+		erro(w, http.StatusUnprocessableEntity, "fonte deve ser cnpj, pgfn, regimes ou tudo")
 		return
 	}
 	switch err := a.cargas.Iniciar(p.Fonte); {

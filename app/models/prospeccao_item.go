@@ -60,6 +60,7 @@ type ProspItem struct {
 	TemWhatsApp            bool         `json:"tem_whatsapp"`
 	TemDivida              bool         `json:"tem_divida"`
 	ContatoCompartilhado   bool         `json:"contato_compartilhado"`
+	Regime                 *string      `json:"regime"` // de Dados.regime; nulo em retrato anterior ao campo
 	TelefonePrincipal      string       `json:"telefone_principal"`
 	EnriquecidoEm          *time.Time   `json:"enriquecido_em"`
 	EnriquecimentoProvedor string       `json:"enriquecimento_provedor"`
@@ -79,7 +80,7 @@ const prospItemCols = `i.id, i.lista_id, i.cnpj, i.razao_social, i.nome_fantasia
 	i.cnae_codigo, i.cnae_descricao, i.porte, i.pessoa_fisica, i.estado, i.nota, i.nota_motivos,
 	i.tem_celular, i.tem_email, i.tem_decisor, i.tem_whatsapp, i.tem_divida, i.contato_compartilhado,
 	i.telefone_principal, i.enriquecido_em, i.enriquecimento_provedor, i.custo_centavos, COALESCE(i.erro,''),
-	i.company_id, i.lead_id, i.enviado_em, i.criado_em`
+	i.company_id, i.lead_id, i.enviado_em, i.criado_em, NULLIF(i.dados->>'regime', '')`
 
 func scanProspItem(row interface{ Scan(...any) error }, completo bool) (*ProspItem, error) {
 	var it ProspItem
@@ -88,7 +89,7 @@ func scanProspItem(row interface{ Scan(...any) error }, completo bool) (*ProspIt
 		&it.CnaeCodigo, &it.CnaeDescricao, &it.Porte, &it.PessoaFisica, &it.Estado, &it.Nota, &motivos,
 		&it.TemCelular, &it.TemEmail, &it.TemDecisor, &it.TemWhatsApp, &it.TemDivida, &it.ContatoCompartilhado,
 		&it.TelefonePrincipal, &it.EnriquecidoEm, &it.EnriquecimentoProvedor, &it.CustoCentavos, &it.Erro,
-		&it.CompanyID, &it.LeadID, &it.EnviadoEm, &it.CriadoEm}
+		&it.CompanyID, &it.LeadID, &it.EnviadoEm, &it.CriadoEm, &it.Regime}
 	if completo {
 		dest = append(dest, &dados, &enriq)
 	}

@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/armando-couto/crm-ia/dados/internal/texto"
 )
 
 // Esquemas fixos. O de serviço é construído ao lado do que está em uso
@@ -22,15 +24,31 @@ const (
 	EsquemaPGFN    = "pgfn"
 )
 
+// EstruturaServico é a versão da estrutura do esquema de serviço, gravada na
+// meta. 2: regime tributário, telefone fixo, e-mail pessoal e as ordens por
+// razão social e município na tabela de busca. Esquema mais antigo é
+// reconstruído a partir da própria base_ativa na próxima conferência das
+// fontes, e enquanto isso a busca recusa os filtros novos.
+const EstruturaServico = 2
+
 // CriarTabelasDeCarga cria (se faltarem) as tabelas de carga do esquema:
 // UNLOGGED, tudo text, sem chave. A coluna arq diz de que arquivo veio cada
 // linha, para conferir e refazer um arquivo na retomada.
 func CriarTabelasDeCarga(ctx context.Context, db Executor, esquema string) error {
 	comandos := []string{fmt.Sprintf(`CREATE SCHEMA IF NOT EXISTS %s`, esquema)}
-	for _, l := range leiautes {
-		comandos = append(comandos, fmt.Sprintf(`CREATE UNLOGGED TABLE IF NOT EXISTS %s.%s (arq text, %s text)`, esquema, l.Tabela, strings.Join(l.Colunas, " text, ")))
+	tabela := func(nome string, colunas []string) {
+		comandos = append(comandos, fmt.Sprintf(`CREATE UNLOGGED TABLE IF NOT EXISTS %s.%s (arq text, %s text)`, esquema, nome, strings.Join(colunas, " text, ")))
+		// tabela que sobrou de uma carga interrompida antes de o leiaute
+		// ganhar colunas: as novas entram nulas
+		for _, c := range colunas {
+			comandos = append(comandos, fmt.Sprintf(`ALTER TABLE %s.%s ADD COLUMN IF NOT EXISTS %s text`, esquema, nome, c))
+		}
 	}
-	comandos = append(comandos, fmt.Sprintf(`CREATE UNLOGGED TABLE IF NOT EXISTS %s.pgfn (arq text, %s text)`, esquema, strings.Join(colunasPGFN, " text, ")))
+	for _, l := range leiautes {
+		tabela(l.Tabela, l.Colunas)
+	}
+	tabela("pgfn", colunasPGFN)
+	tabela("regimes", colunasRegimes)
 	return executar(ctx, db, comandos...)
 }
 
@@ -79,20 +97,25 @@ type Construcao struct {
 	Carga string
 	// Divida é a tabela (com esquema) da dívida por CNPJ; vazio = sem dívida.
 	Divida string
+	// Regimes é a tabela (com esquema) do regime tributário por raiz de CNPJ
+	// (cnpj_basico, ano, regime); vazio = sem os regimes declarados na ECF.
+	Regimes string
 
 	Versao         string
 	ReferenciaCNPJ string
 	ReferenciaPGFN string
-	Amostra        bool
-	UFs            []string
-	Estatisticas   any
+	// ReferenciaRegimes identifica a publicação dos regimes tributários.
+	ReferenciaRegimes string
+	Amostra           bool
+	UFs               []string
+	Estatisticas      any
 	// Etapa recebe o nome de cada passo e o avanço (0 a 100).
 	Etapa func(nome string, percentual int)
 }
 
 // Sinais que entram como chave dos índices de cobertura e dos cubos, nesta
 // ordem. São as colunas que a contagem exata sabe responder sem ler a tabela.
-const sinais = "pf, porte, mei, simples, tem_celular, tem_fone, tem_divida, tem_email, matriz"
+const sinais = "pf, porte, mei, simples, tem_celular, tem_fone, tem_fixo, tem_divida, tem_email, matriz"
 
 // Construir monta o esquema Destino_novo ao lado do que está em uso e faz
 // VACUUM (ANALYZE) em tudo. Não troca: isso é com Trocar.
@@ -164,6 +187,9 @@ JOIN (SELECT municipio, min(uf) AS uf, count(*)::int AS empresas FROM %[1]s.base
 		a := c.Destino
 		if err := executar(ctx, db,
 			fmt.Sprintf(`CREATE TABLE %s.base_ativa AS SELECT * FROM %s.base_ativa ORDER BY id`, n, a),
+			// base construída por uma versão anterior: as colunas novas entram nulas
+			// (o regime cai no Simples atual ou "fora do Simples")
+			fmt.Sprintf(`ALTER TABLE %s.base_ativa ADD COLUMN IF NOT EXISTS simples_excluido boolean, ADD COLUMN IF NOT EXISTS simples_opcao date, ADD COLUMN IF NOT EXISTS simples_exclusao date`, n),
 			fmt.Sprintf(`CREATE TABLE %s.socio AS SELECT * FROM %s.socio ORDER BY cnpj_basico, nome`, n, a),
 			fmt.Sprintf(`CREATE TABLE %s.cnae AS SELECT * FROM %s.cnae`, n, a),
 			fmt.Sprintf(`CREATE TABLE %s.natureza AS SELECT * FROM %s.natureza`, n, a),
@@ -190,16 +216,34 @@ FROM %s d JOIN %s.base_ativa b ON b.cnpj = d.cnpj ORDER BY b.id`, c.Divida, n)
 	}
 
 	etapa("tabela de busca", 58)
+	regimes := `SELECT NULL::text AS cnpj_basico, NULL::smallint AS ano, NULL::smallint AS regime WHERE false`
+	if c.Regimes != "" {
+		regimes = fmt.Sprintf(`SELECT cnpj_basico, ano, regime FROM %s`, c.Regimes)
+	}
 	if err := executar(ctx, db,
+		// ordem dos municípios pelo nome (ordem "municipio")
+		fmt.Sprintf(`CREATE UNLOGGED TABLE %[1]s.t_mun_ordem AS
+SELECT codigo, (row_number() OVER (ORDER BY nome_busca COLLATE "C", uf, codigo))::smallint AS ordem FROM %[1]s.municipio`, n),
+		fmt.Sprintf(`ALTER TABLE %s.t_mun_ordem ADD PRIMARY KEY (codigo)`, n),
 		// só colunas de filtro; mesma ordem física da base (id)
 		fmt.Sprintf(`CREATE TABLE %[1]s.busca AS
 SELECT b.id, b.cnae, b.data_inicio, b.municipio, b.natureza, b.porte, b.matriz, b.simples, b.mei, b.pf,
        (b.tipo1 = 'celular' OR b.tipo2 = 'celular') IS TRUE AS tem_celular,
        (b.fone1 IS NOT NULL) AS tem_fone, (b.email IS NOT NULL) AS tem_email,
+       -- fixo: o indefinido (DDD 11 começando por 4 ou 5) conta como fixo, como na qualidade
+       (b.tipo1 IN ('fixo', 'indefinido') OR b.tipo2 IN ('fixo', 'indefinido')) IS TRUE AS tem_fixo,
+       (b.email IS NOT NULL AND split_part(b.email, '@', 2) = ANY(%[3]s)) AS email_pessoal,
        (d.cnpj IS NOT NULL) AS tem_divida, b.contador, b.qualidade,
-       (b.capital * 100)::bigint AS capital, (d.total * 100)::bigint AS divida, b.uf, b.cnaes
-FROM %[1]s.base_ativa b LEFT JOIN %[1]s.divida d ON d.cnpj = b.cnpj
-ORDER BY b.id`, n),
+       (b.capital * 100)::bigint AS capital, (d.total * 100)::bigint AS divida, b.uf, b.cnaes,
+       %[4]s AS regime,
+       (row_number() OVER (ORDER BY b.nome_busca COLLATE "C", b.id))::int AS razao_ordem,
+       mo.ordem AS mun_ordem
+FROM %[1]s.base_ativa b
+LEFT JOIN %[1]s.divida d ON d.cnpj = b.cnpj
+LEFT JOIN (%[2]s) r ON r.cnpj_basico = b.cnpj_basico
+LEFT JOIN %[1]s.t_mun_ordem mo ON mo.codigo = b.municipio
+ORDER BY b.id`, n, regimes, listaSQL(texto.ProvedoresGratuitos()), sqlRegime),
+		fmt.Sprintf(`DROP TABLE %s.t_mun_ordem`, n),
 	); err != nil {
 		return err
 	}
@@ -230,7 +274,8 @@ ORDER BY b.id`, n),
 		fmt.Sprintf(`CREATE TABLE %[1]s.faixa_uf AS SELECT uf, min(id_min) AS id_min, max(id_max) AS id_max, sum(n)::int AS n FROM %[1]s.faixa_mun GROUP BY uf`, n),
 		fmt.Sprintf(`CREATE TABLE %s.meta (versao text NOT NULL, referencia_cnpj text NOT NULL, referencia_pgfn text NOT NULL,
   empresas bigint NOT NULL, socios bigint NOT NULL, devedores bigint NOT NULL, atualizada_em timestamptz NOT NULL,
-  amostra boolean NOT NULL, ufs text[] NOT NULL, estatisticas jsonb NOT NULL)`, n),
+  amostra boolean NOT NULL, ufs text[] NOT NULL, estatisticas jsonb NOT NULL,
+  referencia_regimes text NOT NULL DEFAULT '', estrutura int NOT NULL DEFAULT 1)`, n),
 	); err != nil {
 		return err
 	}
@@ -243,8 +288,8 @@ ORDER BY b.id`, n),
 		est = map[string]any{}
 	}
 	if _, err := db.Exec(ctx, fmt.Sprintf(`INSERT INTO %[1]s.meta
-SELECT $1, $2, $3, (SELECT count(*) FROM %[1]s.base_ativa), (SELECT count(*) FROM %[1]s.socio), (SELECT count(*) FROM %[1]s.divida), now(), $4, $5, $6`, n),
-		c.Versao, c.ReferenciaCNPJ, c.ReferenciaPGFN, c.Amostra, ufs, est); err != nil {
+SELECT $1, $2, $3, (SELECT count(*) FROM %[1]s.base_ativa), (SELECT count(*) FROM %[1]s.socio), (SELECT count(*) FROM %[1]s.divida), now(), $4, $5, $6, $7, $8`, n),
+		c.Versao, c.ReferenciaCNPJ, c.ReferenciaPGFN, c.Amostra, ufs, est, c.ReferenciaRegimes, EstruturaServico); err != nil {
 		return err
 	}
 
@@ -280,6 +325,9 @@ WITH j AS (
          CASE WHEN e.cnae IS NULL THEN '{}'::int[] ELSE ARRAY[e.cnae::int] END
            || coalesce(string_to_array(e.cnaes_sec, ',')::int[], '{}'::int[]) AS cnaes,
          coalesce(s.simples = 'S', false) AS simples, coalesce(s.mei = 'S', false) AS mei,
+         -- já optou pelo Simples e foi excluído (a linha só existe com opção ou exclusão)
+         (s.cnpj_basico IS NOT NULL AND s.simples IS DISTINCT FROM 'S' AND s.exclusao IS NOT NULL) AS simples_excluido,
+         s.opcao::date AS simples_opcao, s.exclusao::date AS simples_exclusao,
          e.tipo_logradouro, e.logradouro, e.numero, e.complemento, e.bairro, e.bairro_busca, e.cep,
          e.uf, e.municipio::smallint AS municipio,
          e.ddd1, e.tel1, e.ddd2, e.tel2,
@@ -319,9 +367,32 @@ SELECT (row_number() OVER (ORDER BY c.uf, c.municipio, c.cnae, c.cnpj))::int AS 
              ELSE least(100, CASE WHEN c.celular_proprio THEN 60 WHEN c.fone_proprio THEN 35 ELSE 0 END
                              + CASE WHEN c.email_proprio THEN 20 ELSE 0 END
                              + CASE WHEN c.fone_proprio AND c.fone2 IS NOT NULL THEN 10 ELSE 0 END) END)::smallint AS qualidade,
-       c.socios_qtd, c.nome_busca
+       c.socios_qtd, c.nome_busca, c.simples_excluido, c.simples_opcao, c.simples_exclusao
 FROM c
 ORDER BY c.uf, c.municipio, c.cnae, c.cnpj`
+
+// sqlRegime decide o regime da empresa (código de carga.NomesRegime). O
+// declarado na ECF (lucro real, presumido, arbitrado, imune ou isenta) tem
+// precedência, salvo quando o Simples é mais novo que o ano declarado: opção
+// atual ou exclusão feita depois do fim daquele ano. Sem ECF: Simples atual,
+// excluído do Simples ou fora do Simples. Alias b = base_ativa, r = regime.
+const sqlRegime = `(CASE
+  WHEN r.regime IS NOT NULL
+       AND NOT (b.simples AND coalesce(b.simples_opcao > make_date(r.ano, 12, 31), false))
+       AND NOT (NOT b.simples AND coalesce(b.simples_excluido, false) AND coalesce(b.simples_exclusao > make_date(r.ano, 12, 31), false))
+    THEN r.regime
+  WHEN b.simples THEN 1
+  WHEN coalesce(b.simples_excluido, false) THEN 2
+  ELSE 3 END)::smallint`
+
+// listaSQL escreve uma lista de textos fixos como literal de array.
+func listaSQL(itens []string) string {
+	partes := make([]string, len(itens))
+	for i, v := range itens {
+		partes[i] = "'" + strings.ReplaceAll(v, "'", "''") + "'"
+	}
+	return "ARRAY[" + strings.Join(partes, ", ") + "]::text[]"
+}
 
 func tabelasDe(ctx context.Context, db Executor, esquema string) ([]string, error) {
 	linhas, err := db.Query(ctx, `SELECT tablename FROM pg_tables WHERE schemaname = $1 ORDER BY 1`, esquema)

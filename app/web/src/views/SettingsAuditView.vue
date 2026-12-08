@@ -28,7 +28,8 @@ const actionLabels: Record<string, string> = {
   exportar: 'Exportação',
   importar: 'Importação',
   acao_em_massa: 'Ação em massa',
-  permissoes: 'Permissões'
+  permissoes: 'Permissões',
+  consultar: 'Consulta sensível'
 }
 
 function actionLabel(action: string): string {
@@ -38,7 +39,7 @@ function actionLabel(action: string): string {
 function actionClass(action: string): string {
   if (action === 'excluir' || action === 'login_falha') return 'red'
   if (action === 'exportar' || action === 'importar' || action === 'acao_em_massa') return 'amber'
-  if (action === 'permissoes') return 'blue'
+  if (action === 'permissoes' || action === 'consultar') return 'blue'
   if (action === 'login') return 'green'
   return 'gray'
 }

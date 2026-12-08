@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/armando-couto/crm-ia/dados/internal/carga"
 	"github.com/armando-couto/crm-ia/dados/internal/texto"
 )
 
@@ -198,6 +199,15 @@ func chaveDeOrdem(ordem string, b *sqlb, semente int64) (string, bool) {
 		return "coalesce(DATE '9999-12-31' - b.data_inicio, -1)::bigint", true
 	case OrdemCapital:
 		return "coalesce(b.capital, -1)", true
+	case OrdemCapitalAsc:
+		// do menor para o maior: a chave é o capital negativo; sem capital, no fim
+		return "coalesce(-b.capital, -9223372036854775807)", true
+	case OrdemRazao:
+		// razao_ordem é a posição pela razão social (sem acento) na base
+		return "(-b.razao_ordem)::bigint", true
+	case OrdemMunicipio:
+		// nome do município (mun_ordem) e depois a razão social
+		return "(-((coalesce(b.mun_ordem, 32767)::bigint << 32) | b.razao_ordem::bigint))", true
 	case OrdemDivida:
 		return "coalesce(b.divida, -1)", true
 	case OrdemAleatoria:
@@ -206,14 +216,28 @@ func chaveDeOrdem(ordem string, b *sqlb, semente int64) (string, bool) {
 	return "", false
 }
 
-func ordemValida(o string) (string, error) {
+func ordemValida(o string, cat *catalogo) (string, error) {
 	switch o {
 	case "":
 		return OrdemRelevancia, nil
-	case OrdemRelevancia, OrdemRecentes, OrdemAntigas, OrdemCapital, OrdemDivida, OrdemAleatoria:
+	case OrdemRelevancia, OrdemRecentes, OrdemAntigas, OrdemCapital, OrdemCapitalAsc, OrdemDivida, OrdemAleatoria:
+		return o, nil
+	case OrdemMunicipio, OrdemRazao:
+		if cat.estrutura < carga.EstruturaServico {
+			return "", invalido("a ordem " + o + " fica disponível depois da próxima atualização da base")
+		}
 		return o, nil
 	}
 	return "", invalido(fmt.Sprintf("ordem inválida: %q", o))
+}
+
+// colunaRegime é a expressão do regime para a ficha (alias f = base_ativa);
+// nula em esquema anterior aos regimes.
+func (cat *catalogo) colunaRegime() string {
+	if cat.estrutura < carga.EstruturaServico {
+		return "NULL::smallint"
+	}
+	return "(SELECT b.regime FROM {E}.busca b WHERE b.id = f.id)"
 }
 
 type linhaPagina struct {
@@ -283,7 +307,7 @@ func (s *Servico) buscar(ctx context.Context, f Filtros, ordemPedida, cursorText
 	if cat, err = s.catalogoAtual(ctx); err != nil {
 		return
 	}
-	ordem, err := ordemValida(ordemPedida)
+	ordem, err := ordemValida(ordemPedida, cat)
 	if err != nil {
 		return
 	}
@@ -379,7 +403,8 @@ func (s *Servico) Previa(ctx context.Context, f Filtros, ordem string, lim int) 
 	}
 	res, err := s.pool.Query(ctx, s.sql(`SELECT f.cnpj, f.razao_social, f.nome_fantasia, coalesce(f.cnae, 0), f.porte, to_char(f.data_inicio, 'YYYY-MM-DD'),
        f.capital::float8, coalesce(f.municipio, 0), f.uf, f.pf, f.mei, (f.tipo1 = 'celular' OR f.tipo2 = 'celular') IS TRUE,
-       f.fone1 IS NOT NULL, f.email IS NOT NULL, EXISTS (SELECT 1 FROM {E}.divida d WHERE d.cnpj = f.cnpj), f.socios_qtd, f.qualidade
+       f.fone1 IS NOT NULL, f.email IS NOT NULL, EXISTS (SELECT 1 FROM {E}.divida d WHERE d.cnpj = f.cnpj), f.socios_qtd, f.qualidade,
+       `+cat.colunaRegime()+`
 FROM {E}.base_ativa f WHERE f.id = ANY($1)`), ids)
 	if err != nil {
 		return Previa{}, traduzir(err)
@@ -387,9 +412,11 @@ FROM {E}.base_ativa f WHERE f.id = ANY($1)`), ids)
 	r.Itens = make([]EmpresaPrevia, len(linhas))
 	var e EmpresaPrevia
 	var cnae, porte, mun int
+	var regime *int16
 	_, err = pgx.ForEachRow(res, []any{&e.CNPJ, &e.RazaoSocial, &e.NomeFantasia, &cnae, &porte, &e.Abertura, &e.Capital, &mun, &e.UF,
-		&e.PessoaFisica, &e.MEI, &e.TemCelular, &e.TemTelefone, &e.TemEmail, &e.TemDivida, &e.SociosQtd, &e.Qualidade}, func() error {
+		&e.PessoaFisica, &e.MEI, &e.TemCelular, &e.TemTelefone, &e.TemEmail, &e.TemDivida, &e.SociosQtd, &e.Qualidade, &regime}, func() error {
 		e.Cnae = Codigo{Codigo: cnae, Descricao: cat.cnaeDesc[cnae]}
+		e.Regime = NomeRegime(regime)
 		e.Porte = NomePorte(porte)
 		e.Municipio = ""
 		if m := cat.munPorCod[mun]; m != nil {
@@ -439,7 +466,7 @@ func (s *Servico) Detalhar(ctx context.Context, cnpjs []string, incluirPF bool) 
        coalesce(f.email, ''), coalesce(f.email_tipo, ''), f.qualidade,
        d.total::float8, coalesce(d.inscricoes, 0), coalesce(d.em_cobranca, 0)::float8, coalesce(d.regular, 0)::float8,
        coalesce(d.geral, false), coalesce(d.previdenciaria, false), coalesce(d.fgts, false), coalesce(d.ajuizada, false),
-       to_char(d.mais_antiga, 'YYYY-MM-DD')
+       to_char(d.mais_antiga, 'YYYY-MM-DD'), `+cat.colunaRegime()+`
 FROM {E}.base_ativa f LEFT JOIN {E}.divida d ON d.cnpj = f.cnpj
 WHERE f.cnpj = ANY($1)`), pedidos)
 	if err != nil {
@@ -460,13 +487,15 @@ WHERE f.cnpj = ANY($1)`), pedidos)
 		total                               *float64
 		emCobranca, regular                 float64
 		maisAntiga                          *string
+		regime                              *int16
 	)
 	_, err = pgx.ForEachRow(linhas, []any{&e.CNPJ, &basico, &e.Matriz, &e.RazaoSocial, &e.NomeFantasia, &natureza, &e.PessoaFisica, &porte,
 		&e.Capital, &e.Abertura, &e.SituacaoDesde, &e.Simples, &e.MEI, &cnae, &cnaes,
 		&e.Endereco.TipoLogradouro, &e.Endereco.Logradouro, &e.Endereco.Numero, &e.Endereco.Complemento, &e.Endereco.Bairro, &e.Endereco.CEP, &mun, &e.Endereco.UF,
 		&f1, &t1, &c1, &f2, &t2, &c2, &e.Email, &e.EmailTipo, &e.Qualidade,
-		&total, &inscr, &emCobranca, &regular, &geral, &prev, &fgts, &ajuizada, &maisAntiga}, func() error {
+		&total, &inscr, &emCobranca, &regular, &geral, &prev, &fgts, &ajuizada, &maisAntiga, &regime}, func() error {
 		item := e
+		item.Regime = NomeRegime(regime)
 		item.Natureza = Codigo{Codigo: natureza, Descricao: cat.natDesc[natureza]}
 		item.Porte = NomePorte(porte)
 		item.Situacao = "ATIVA"

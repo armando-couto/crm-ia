@@ -197,6 +197,7 @@ func (s *Servidor) Rotas() http.Handler {
 			r.Use(s.exigirAmbiente)
 			r.Get("/", s.apiProspeccaoResumo)
 			r.Get("/catalogos/{nome}", s.apiProspeccaoCatalogo)
+			r.Get("/municipios/proximo", s.apiProspeccaoMunicipioProximo)
 			r.Post("/contagem", s.apiProspeccaoContagem)
 			r.Post("/previa", s.apiProspeccaoPrevia)
 			r.Post("/candidatos", s.apiProspeccaoCandidatos)

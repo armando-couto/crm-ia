@@ -11,9 +11,35 @@ import type { Call, Contact, Deal, Meeting, Pagination } from './types'
 // ===== 2. Tipos comuns =====
 
 export type Porte = 'me' | 'epp' | 'demais' | 'nao_informado'
-export type Ordem = 'relevancia' | 'recentes' | 'antigas' | 'capital_desc' | 'divida_desc' | 'aleatoria'
+export type Ordem =
+  | 'relevancia'
+  | 'recentes'
+  | 'antigas'
+  | 'capital_desc'
+  | 'capital_asc'
+  | 'municipio'
+  | 'divida_desc'
+  | 'razao'
+  | 'aleatoria'
 /** `base` só aparece em respostas: conjunto grande demais para a ordem pedida. */
 export type OrdemAplicada = Ordem | 'base'
+
+/**
+ * Regime tributário. `simples`, `excluido_simples` e `fora_simples` vêm do
+ * cadastro do Simples; os demais, do conjunto "Regimes Tributários" da
+ * Receita (ano mais recente declarado pela raiz do CNPJ).
+ */
+export type Regime =
+  | 'simples'
+  | 'excluido_simples'
+  | 'fora_simples'
+  | 'lucro_real'
+  | 'lucro_presumido'
+  | 'lucro_arbitrado'
+  | 'imune_isenta'
+
+/** Tipo de e-mail no filtro: pessoal = domínio de webmail gratuito (gmail, hotmail…). */
+export type EmailTipoFiltro = 'corporativo' | 'pessoal'
 
 export interface Filtros {
   ufs?: string[]
@@ -50,6 +76,24 @@ export interface Filtros {
   nome?: string
   /** Lista específica (até 5.000); com ela os demais filtros são ignorados, exceto `incluir_pf`. */
   cnpjs?: string[]
+  /** OU entre os regimes. */
+  regimes?: Regime[]
+  /** Parte do nome da rua (tipo + logradouro), sem diferenciar acento nem caixa. */
+  logradouro?: string
+  /** Número exato; só junto com `logradouro`. */
+  numero?: string
+  /** 1 a 300; só junto com `raio_municipio` (centro do raio). */
+  raio_km?: number
+  /** Código da Receita da cidade que é o centro do raio. */
+  raio_municipio?: number
+  /** População da cidade (IBGE). */
+  habitantes_min?: number
+  habitantes_max?: number
+  /** Ao menos um telefone fixo. */
+  com_fixo?: boolean
+  email_tipo?: EmailTipoFiltro
+  /** Nome de sócio contém (mínimo 3 letras); a busca fica registrada na auditoria. */
+  socio_nome?: string
 }
 
 /** Chaves das quais ao menos uma é obrigatória em `Filtros`. */
@@ -58,6 +102,8 @@ export const FILTROS_OBRIGATORIOS = ['ufs', 'municipios', 'cnaes', 'cnae_prefixo
 /** temFiltroObrigatorio diz se já dá para contar, pré-visualizar ou gerar. */
 export function temFiltroObrigatorio(f: Filtros | null | undefined): boolean {
   if (!f) return false
+  // Raio em volta de uma cidade também delimita o lugar.
+  if ((f.raio_municipio ?? 0) > 0 && (f.raio_km ?? 0) > 0) return true
   return FILTROS_OBRIGATORIOS.some((k) => (f[k]?.length ?? 0) > 0)
 }
 
@@ -142,6 +188,8 @@ export interface Empresa {
   email_tipo: EmailTipo
   socios: SocioBase[]
   divida: Divida | null
+  /** O que descreve a empresa: lucro_* / imune_isenta (regimes da Receita), senão a situação no Simples. */
+  regime?: Regime | null
   /** 0 a 100. */
   qualidade: number
   /** "2026-11". */
@@ -167,6 +215,7 @@ export interface EmpresaPrevia {
   tem_divida: boolean
   socios_qtd: number
   qualidade: number
+  regime?: Regime | null
 }
 
 export interface Contagem {
@@ -201,6 +250,18 @@ export interface CatalogoMunicipio {
   nome: string
   uf: string
   empresas: number
+  /** População (IBGE, estimativa ou censo mais recente). */
+  habitantes?: number | null
+  /** Centróide da cidade. */
+  lat?: number | null
+  lon?: number | null
+}
+/** GET /prospeccao/municipios/proximo?lat=&lon= ("usar meu local"). */
+export interface MunicipioProximo {
+  codigo: number
+  nome: string
+  uf: string
+  distancia_km: number
 }
 export interface CatalogoNatureza {
   codigo: number
@@ -456,6 +517,7 @@ export interface Item {
   tem_divida: boolean
   /** Selo "contador": o único contato é compartilhado ou de contabilidade. */
   contato_compartilhado: boolean
+  regime?: Regime | null
   telefone_principal: string
   enriquecido_em: string | null
   enriquecimento_provedor: string
@@ -1083,13 +1145,58 @@ export const ordemLabels: Record<OrdemAplicada, string> = {
   recentes: 'Mais recentes',
   antigas: 'Mais antigas',
   capital_desc: 'Maior capital',
-  divida_desc: 'Maior dívida',
+  capital_asc: 'Menor capital',
+  municipio: 'Município',
+  divida_desc: 'Maiores dívidas',
+  razao: 'Razão social A-Z',
   aleatoria: 'Aleatória',
   base: 'Ordem da base'
 }
 
 /** Ordens que o usuário pode escolher (sem `base`). */
-export const ORDENS: Ordem[] = ['relevancia', 'recentes', 'antigas', 'capital_desc', 'divida_desc', 'aleatoria']
+export const ORDENS: Ordem[] = [
+  'relevancia',
+  'recentes',
+  'antigas',
+  'capital_desc',
+  'capital_asc',
+  'municipio',
+  'divida_desc',
+  'razao',
+  'aleatoria'
+]
+
+/** Regimes na ordem do filtro "Regime tributário". */
+export const REGIMES: Regime[] = [
+  'simples',
+  'excluido_simples',
+  'fora_simples',
+  'lucro_real',
+  'lucro_presumido',
+  'lucro_arbitrado',
+  'imune_isenta'
+]
+
+export const regimeLabels: Record<Regime, string> = {
+  simples: 'Simples Nacional',
+  excluido_simples: 'Excluído do Simples',
+  fora_simples: 'Fora do Simples',
+  lucro_real: 'Lucro Real',
+  lucro_presumido: 'Lucro Presumido',
+  lucro_arbitrado: 'Lucro Arbitrado',
+  imune_isenta: 'Imunes/Isentas'
+}
+
+/** Rótulo do regime de uma empresa (singular): "Imune ou isenta". */
+export const regimeEmpresaLabels: Record<Regime, string> = {
+  ...regimeLabels,
+  imune_isenta: 'Imune ou isenta'
+}
+
+export const emailTipoFiltroLabels: Record<EmailTipoFiltro, string> = {
+  corporativo: 'Corporativo',
+  pessoal: 'Pessoal (Gmail, Hotmail…)'
+}
 
 export const matrizLabels: Record<NonNullable<Filtros['matriz']>, string> = {
   todas: 'Todas',

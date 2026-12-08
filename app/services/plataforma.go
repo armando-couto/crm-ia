@@ -315,6 +315,23 @@ func PlataformaCatalogo(ctx context.Context, nome string, consulta url.Values) (
 	return out, nil
 }
 
+// PlataformaMunicipioProximo devolve o município cujo centro fica mais perto
+// do ponto (grátis; serve ao botão "usar meu local" do filtro por raio).
+func PlataformaMunicipioProximo(ctx context.Context, lat, lon float64) (*models.ProspMunicipioProximo, error) {
+	if !models.CoordenadaValida(lat, lon) {
+		return nil, &ErroPlataforma{Status: http.StatusUnprocessableEntity, Codigo: CodigoFiltroInvalido, Mensagem: "coordenadas inválidas"}
+	}
+	consulta := url.Values{
+		"lat": {strconv.FormatFloat(lat, 'f', -1, 64)},
+		"lon": {strconv.FormatFloat(lon, 'f', -1, 64)},
+	}
+	var out models.ProspMunicipioProximo
+	if err := chamarProspeccao(ctx, http.MethodGet, "/municipios/proximo", consulta, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // PlataformaContagem conta as empresas do filtro (grátis).
 func PlataformaContagem(ctx context.Context, filtros models.ProspFiltros) (*models.ProspContagem, error) {
 	var out models.ProspContagem

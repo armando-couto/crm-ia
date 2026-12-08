@@ -38,12 +38,14 @@ var (
 const (
 	// Geracao muda quando o gerador muda: base de geração antiga é refeita
 	// na subida.
-	Geracao        = "1"
+	Geracao        = "2"
 	PrefixoVersao  = "amostra-"
 	ReferenciaCNPJ = "2026-11"
 	ReferenciaPGFN = "2026-T3"
-	esquemaCarga   = "carga_amostra"
-	chaveTrava     = 0x6372_6d69_6162 // trava consultiva própria da amostra
+	// ReferenciaRegimes identifica os regimes tributários inventados.
+	ReferenciaRegimes = "amostra"
+	esquemaCarga      = "carga_amostra"
+	chaveTrava        = 0x6372_6d69_6162 // trava consultiva própria da amostra
 )
 
 // Raizes é o número de raízes de CNPJ (00.000.001 a 00.000.099).
@@ -114,7 +116,66 @@ func s(v string) any {
 
 // Linhas é a base gerada, no formato das tabelas de carga.
 type Linhas struct {
-	Empresas, Estabelecimentos, Simples, Socios, Dividas [][]any
+	Empresas, Estabelecimentos, Simples, Socios, Dividas, Regimes [][]any
+}
+
+// Tipos de logradouro e nomes de rua da amostra (fictícios, com acento para
+// exercitar a busca sem acento).
+var (
+	tiposLogradouro = []string{"RUA", "RUA", "RUA", "AVENIDA", "AVENIDA", "TRAVESSA", "ALAMEDA"}
+	nomesLogradouro = []string{"EXEMPLO", "DAS ACÁCIAS FICTÍCIAS", "DO COMÉRCIO EXEMPLO", "SÃO JOÃO DE EXEMPLO", "DOS TESTES"}
+)
+
+// regimesDaRaiz inventa o Simples (opção e exclusão) e as ECFs de uma raiz
+// com um gerador próprio, para não mexer na sequência do resto da base. A
+// amostra exercita todos os regimes, inclusive os desempates: optante cuja
+// opção é mais nova que a ECF (fica Simples), excluído depois da ECF (fica
+// excluído) e excluído antes da ECF (fica o regime da ECF).
+func regimesDaRaiz(raiz int, basico string, simples, mei, pf bool, natureza, porte string) (simplesLinha []any, ecfs [][]any) {
+	h := gerador(7_000_000 + raiz)
+	data := func(ano int) string { return fmt.Sprintf("%04d-%02d-%02d", ano, 1+h.n(12), 1+h.n(28)) }
+	ecf := func(ano int, regime int16) {
+		ecfs = append(ecfs, []any{basico, fmt.Sprintf("%d", ano), fmt.Sprintf("%d", regime)})
+	}
+	switch {
+	case simples || mei:
+		opcao := data(2008 + h.n(15))
+		if !mei && h.chance(25) {
+			// presumido em 2019 e optante desde 2021: vale o Simples
+			opcao = data(2021)
+			ecf(2019, carga.RegimeLucroPresumido)
+		}
+		simplesLinha = []any{basico, sn(simples), sn(mei), opcao, nil}
+	case pf:
+	case natureza == "2046":
+		ecf(2022, carga.RegimeLucroPresumido)
+		ecf(2024, carga.RegimeLucroReal) // o ano mais recente decide
+	default:
+		x := h.n(100)
+		if x < 45 {
+			simplesLinha = []any{basico, "N", "N", data(2010), data(2016 + h.n(8))} // já foi optante
+		}
+		switch {
+		case x < 15:
+			// excluído em 2016-2023 e presumido em 2024: vale a ECF
+			ecf(2024, carga.RegimeLucroPresumido)
+		case x < 25:
+			// presumido em 2015 e excluído depois: vale a exclusão
+			ecf(2015, carga.RegimeLucroPresumido)
+		case x < 45:
+			// só excluído: excluido_simples
+		case porte == "05" && x < 75:
+			ecf(2023, carga.RegimeLucroPresumido)
+			ecf(2023, carga.RegimeLucroReal) // forma mista: o real vence no empate
+		case x < 70:
+			ecf(2023+h.n(2), carga.RegimeLucroPresumido)
+		case x < 78:
+			ecf(2024, carga.RegimeLucroArbitrado)
+		case x < 88:
+			ecf(2025, carga.RegimeImuneIsenta)
+		}
+	}
+	return simplesLinha, ecfs
 }
 
 // Gerar produz sempre as mesmas linhas.
@@ -160,9 +221,11 @@ func Gerar() Linhas {
 		}
 		l.Empresas = append(l.Empresas, []any{basico, razao, texto.SemAcento(razao), natureza, fmt.Sprintf("%d.00", capital), porte})
 		simples := mei || (porte != "05" && g.chance(75))
-		if simples || mei {
-			l.Simples = append(l.Simples, []any{basico, sn(simples), sn(mei)})
+		linhaSimples, ecfs := regimesDaRaiz(raiz, basico, simples, mei, pf, natureza, porte)
+		if linhaSimples != nil {
+			l.Simples = append(l.Simples, linhaSimples)
 		}
+		l.Regimes = append(l.Regimes, ecfs...)
 		if !pf {
 			for i, n := 0, 1+g.n(3); i < n; i++ {
 				qualificacao := "49" // sócio-administrador
@@ -252,9 +315,16 @@ func Gerar() Linhas {
 			case x < 60:
 				email = fmt.Sprintf("contato.%s.%04d@exemplo.invalid", basico, ordem)
 			}
+			// endereço e e-mail pessoal vêm de um gerador próprio (a sequência
+			// principal fica igual à das gerações anteriores)
+			h := gerador(9_000_000 + raiz*1000 + ordem)
+			if email != "" && !doContador && h.chance(30) {
+				email = fmt.Sprintf("pessoa.%s.%04d@webmail.exemplo.invalid", basico, ordem) // provedor gratuito fictício
+			}
+			tipoLogradouro, logradouro := tiposLogradouro[h.n(len(tiposLogradouro))], nomesLogradouro[h.n(len(nomesLogradouro))]
 			bairro := []string{"Centro", "Aldeota", "Jardim América", "Boa Vista", "São José", "Vila Nova"}[g.n(6)]
 			l.Estabelecimentos = append(l.Estabelecimentos, []any{cnpj, basico, matriz, s(fantasia), s(texto.SemAcento(fantasia)),
-				inicio, inicio, cnae, s(sec), "RUA", fmt.Sprintf("EXEMPLO %d", 1+g.n(90)), fmt.Sprintf("%d", 10+g.n(2000)), nil,
+				inicio, inicio, cnae, s(sec), tipoLogradouro, fmt.Sprintf("%s %d", logradouro, 1+g.n(90)), fmt.Sprintf("%d", 10+g.n(2000)), nil,
 				bairro, texto.SemAcento(bairro), fmt.Sprintf("%s%03d000", cepPorUF[cid.uf], g.n(1000)), cid.uf, cid.codigo,
 				s(ddd1), s(tel1), s(ddd2), s(tel2), s(f1), s(t1), s(f2), s(t2), s(email), s(texto.TipoEmail(email))})
 
@@ -342,7 +412,7 @@ func Montar(ctx context.Context, pool *pgxpool.Pool) error {
 		linhas  [][]any
 	}{{"empresas", carga.LeiauteEmpresas.Colunas, l.Empresas}, {"estabelecimentos", carga.LeiauteEstabelecimentos.Colunas, l.Estabelecimentos},
 		{"simples", carga.LeiauteSimples.Colunas, l.Simples}, {"socios", carga.LeiauteSocios.Colunas, l.Socios},
-		{"pgfn", carga.ColunasPGFN(), l.Dividas}} {
+		{"pgfn", carga.ColunasPGFN(), l.Dividas}, {"regimes", carga.ColunasRegimes(), l.Regimes}} {
 		if err := carga.InserirLinhas(ctx, conn, esquemaCarga, t.tabela, "amostra", t.colunas, t.linhas); err != nil {
 			return fmt.Errorf("amostra, tabela %s: %w", t.tabela, err)
 		}
@@ -350,10 +420,13 @@ func Montar(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := carga.AgregarDivida(ctx, conn, esquemaCarga, esquemaCarga+".divida"); err != nil {
 		return err
 	}
+	if err := carga.AgregarRegimes(ctx, conn, esquemaCarga, esquemaCarga+".regime"); err != nil {
+		return err
+	}
 	if err := carga.Construir(ctx, conn, carga.Construcao{
-		Destino: carga.EsquemaAmostra, Carga: esquemaCarga, Divida: esquemaCarga + ".divida",
+		Destino: carga.EsquemaAmostra, Carga: esquemaCarga, Divida: esquemaCarga + ".divida", Regimes: esquemaCarga + ".regime",
 		Versao:         fmt.Sprintf("%s%s-%x", PrefixoVersao, Geracao, time.Now().UnixNano()),
-		ReferenciaCNPJ: ReferenciaCNPJ, ReferenciaPGFN: ReferenciaPGFN, Amostra: true,
+		ReferenciaCNPJ: ReferenciaCNPJ, ReferenciaPGFN: ReferenciaPGFN, ReferenciaRegimes: ReferenciaRegimes, Amostra: true,
 	}); err != nil {
 		return err
 	}

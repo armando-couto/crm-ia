@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -259,6 +260,26 @@ func (s *Servidor) apiProspeccaoCatalogo(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.repassar(w, r, http.MethodGet, "/v1/catalogos/"+nome, r.URL.Query(), nil)
+}
+
+// apiProspeccaoMunicipioProximo devolve o município cujo centro fica mais
+// perto de lat/lon (botão "usar meu local" do filtro por raio). Grátis, no
+// mesmo limite por minuto dos catálogos; só lat e lon seguem para o serviço.
+func (s *Servidor) apiProspeccaoMunicipioProximo(w http.ResponseWriter, r *http.Request) {
+	lat, errLat := strconv.ParseFloat(strings.TrimSpace(r.URL.Query().Get("lat")), 64)
+	lon, errLon := strconv.ParseFloat(strings.TrimSpace(r.URL.Query().Get("lon")), 64)
+	if errLat != nil || errLon != nil || math.IsNaN(lat) || math.IsNaN(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180 {
+		s.erroAPI(w, http.StatusUnprocessableEntity, codFiltroInvalido, "informe lat e lon válidos (graus decimais)", nil)
+		return
+	}
+	if !s.dentroDoLimite(w, r, "catalogos", limiteCatalogos) {
+		return
+	}
+	consulta := url.Values{
+		"lat": {strconv.FormatFloat(lat, 'f', -1, 64)},
+		"lon": {strconv.FormatFloat(lon, 'f', -1, 64)},
+	}
+	s.repassar(w, r, http.MethodGet, "/v1/municipios/proximo", consulta, nil)
 }
 
 func (s *Servidor) apiProspeccaoContagem(w http.ResponseWriter, r *http.Request) {

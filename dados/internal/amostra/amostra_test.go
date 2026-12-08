@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/armando-couto/crm-ia/dados/internal/carga"
 	"github.com/armando-couto/crm-ia/dados/internal/texto"
 )
 
@@ -22,7 +23,8 @@ func TestGerarEDeterministicoEFicticio(t *testing.T) {
 	}
 	celular := regexp.MustCompile(`^[1-9][0-9]900000[0-9]{3}$`)
 	fixo := regexp.MustCompile(`^[1-9][0-9]30000[0-9]{3}$`)
-	ufs, cnaes, vistos := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	ufs, cnaes, vistos, tipos := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	pessoais := 0
 	for _, e := range a.Estabelecimentos {
 		cnpj := e[0].(string)
 		// raiz na faixa 00.000.0NN e dígitos verificadores válidos
@@ -42,12 +44,39 @@ func TestGerarEDeterministicoEFicticio(t *testing.T) {
 				}
 			}
 		}
-		if email, ok := e[26].(string); ok && !strings.HasSuffix(email, "@exemplo.invalid") {
+		if email, ok := e[26].(string); ok && !strings.HasSuffix(email, "@exemplo.invalid") && !strings.HasSuffix(email, "@webmail.exemplo.invalid") {
 			t.Fatalf("e-mail fora de @exemplo.invalid: %s", email)
 		}
+		if email, ok := e[26].(string); ok {
+			pessoais += map[bool]int{true: 1}[texto.EmailPessoal(email)]
+		}
+		tipos[e[9].(string)] = true
 	}
 	if len(ufs) < 10 || len(cnaes) < 10 {
 		t.Fatalf("pouca variedade: %d UFs, %d CNAEs", len(ufs), len(cnaes))
+	}
+	if pessoais < 50 || len(tipos) < 3 {
+		t.Fatalf("a amostra precisa de e-mail pessoal (%d) e de tipos de logradouro (%v)", pessoais, tipos)
+	}
+	// Simples: optantes e excluídos; regimes: as quatro formas da ECF
+	excluidos := 0
+	for _, s := range a.Simples {
+		if len(s) != len(carga.LeiauteSimples.Colunas) {
+			t.Fatalf("linha do Simples fora do leiaute: %v", s)
+		}
+		if s[1] == "N" && s[4] != nil {
+			excluidos++
+		}
+	}
+	regimes := map[string]int{}
+	for _, r := range a.Regimes {
+		if len(r) != len(carga.ColunasRegimes()) || len(r[0].(string)) != 8 {
+			t.Fatalf("regime fora do leiaute: %v", r)
+		}
+		regimes[r[2].(string)]++
+	}
+	if excluidos < 5 || len(regimes) != 4 {
+		t.Fatalf("excluídos do Simples = %d, regimes = %v", excluidos, regimes)
 	}
 	for _, s := range a.Socios {
 		if !strings.HasPrefix(s[2].(string), "Sócio Exemplo ") || !strings.HasPrefix(s[3].(string), "***") {

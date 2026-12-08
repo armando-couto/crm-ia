@@ -145,10 +145,13 @@ var (
 	}
 
 	// Simples: cnpj_basico, opcao_simples, data_opcao, data_exclusao,
-	// opcao_mei, data_opcao_mei, data_exclusao_mei. Só optantes entram.
+	// opcao_mei, data_opcao_mei, data_exclusao_mei. Entram os optantes e os
+	// que já optaram e foram excluídos (regime "excluido_simples"); as datas
+	// de opção e de exclusão decidem, na construção, entre o Simples e o
+	// regime declarado na ECF.
 	LeiauteSimples = Leiaute{
 		Tabela: "simples", Campos: 7,
-		Colunas: []string{"cnpj_basico", "simples", "mei"},
+		Colunas: []string{"cnpj_basico", "simples", "mei", "opcao", "exclusao"},
 		Linha: func(r []string, e *Estatisticas, _ map[string]bool) []any {
 			b := basico(r[0])
 			if b == "" {
@@ -156,10 +159,11 @@ var (
 				return nil
 			}
 			s, m := strings.TrimSpace(r[1]) == "S", strings.TrimSpace(r[4]) == "S"
-			if !s && !m {
+			opcao, exclusao := texto.Data(r[2]), texto.Data(r[3])
+			if !s && !m && exclusao == "" {
 				return nil
 			}
-			return []any{b, sn(s), sn(m)}
+			return []any{b, sn(s), sn(m), nulo(opcao), nulo(exclusao)}
 		},
 	}
 

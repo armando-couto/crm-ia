@@ -177,12 +177,12 @@ func TestFluxoDeBuscaPelaAPI(t *testing.T) {
 	}
 	item := prev["itens"].([]any)[0].(map[string]any)
 	for _, chave := range []string{"cnpj", "razao_social", "nome_fantasia", "cnae", "porte", "abertura", "capital", "municipio", "uf", "pessoa_fisica", "mei",
-		"tem_celular", "tem_telefone", "tem_email", "tem_divida", "socios_qtd", "qualidade"} {
+		"tem_celular", "tem_telefone", "tem_email", "tem_divida", "socios_qtd", "qualidade", "regime"} {
 		if _, ok := item[chave]; !ok {
 			t.Errorf("falta %q na prévia", chave)
 		}
 	}
-	if len(item) != 17 {
+	if len(item) != 18 {
 		t.Errorf("a prévia tem campos além do contrato: %v", item)
 	}
 	if status, r := chamar(t, srv, "POST", "/v1/empresas/previa", tokenTeste, map[string]any{"filtros": filtros, "limite": 26}); status != 422 {
@@ -219,12 +219,12 @@ func TestFluxoDeBuscaPelaAPI(t *testing.T) {
 	}
 	ficha := det["itens"].([]any)[0].(map[string]any)
 	for _, chave := range []string{"cnpj", "matriz", "razao_social", "nome_fantasia", "natureza", "pessoa_fisica", "porte", "capital", "abertura", "situacao", "situacao_desde",
-		"simples", "mei", "cnae", "cnaes_secundarios", "endereco", "telefones", "email", "email_tipo", "socios", "divida", "qualidade", "referencia"} {
+		"simples", "mei", "cnae", "cnaes_secundarios", "endereco", "telefones", "email", "email_tipo", "socios", "divida", "qualidade", "referencia", "regime"} {
 		if _, ok := ficha[chave]; !ok {
 			t.Errorf("falta %q na ficha", chave)
 		}
 	}
-	if len(ficha) != 23 || len(ficha["telefones"].([]any)) == 0 {
+	if len(ficha) != 24 || len(ficha["telefones"].([]any)) == 0 || ficha["regime"] == nil {
 		t.Errorf("ficha fora do contrato: %v", ficha)
 	}
 	status, uma := chamar(t, srv, "GET", "/v1/empresas/"+cnpjs[0], tokenTeste, nil)

@@ -1,30 +1,63 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '../../api'
+import { separarCNPJs } from '../../cnpj'
 import { formatNumber } from '../../format'
 import {
   dividaFiltroLabels,
+  emailTipoFiltroLabels,
   matrizLabels,
   ORDENS,
   ordemLabels,
   porteLabels,
+  REGIMES,
+  regimeLabels,
   simNaoLabels,
   type Catalogo,
   type CatalogoNatureza,
   type CatalogoUf,
-  type Porte
+  type EmailTipoFiltro,
+  type MunicipioProximo,
+  type Porte,
+  type Regime
 } from '../../types-prospeccao'
+import ChipsOpcoes from './ChipsOpcoes.vue'
 import ChipsTexto from './ChipsTexto.vue'
 import CidadePicker from './CidadePicker.vue'
 import CnaePicker from './CnaePicker.vue'
+import FaixaNumerica from './FaixaNumerica.vue'
+import ImportarCnaes from './ImportarCnaes.vue'
 import NaturezaPicker from './NaturezaPicker.vue'
-import { ATALHOS_ABERTURA, localFinoPermitido, ufsSemCidade, usadosNaQualidade, usadosNoPerfil, type FormFiltros } from './filtros'
+import SecaoRecolhivel from './SecaoRecolhivel.vue'
+import UsarMeuLocal from './UsarMeuLocal.vue'
+import {
+  ATALHOS_ABERTURA,
+  ATALHOS_ABERTURA_ANTIGA,
+  ATALHOS_RAIO,
+  cnpjsDoForm,
+  dataAnosAtras,
+  FAIXAS_HABITANTES,
+  localFinoPermitido,
+  MAX_CNPJS,
+  RAIO_MAX_KM,
+  RAIO_MIN_KM,
+  raioAtivo,
+  ufsSemCidade,
+  usadosNaEmpresaEspecifica,
+  usadosNaLocalizacaoEspecifica,
+  usadosNasPreferencias,
+  usadosNoPerfil,
+  validarFormulario,
+  avisosFormulario,
+  type FormFiltros
+} from './filtros'
 
 /**
  * Formulário do gerador de listas em quatro blocos numerados, do macro ao
- * micro: (1) que tipo de empresa, (2) onde, (3) perfil e (4) qualidade do
- * contato e ordem. Os dois últimos começam recolhidos e mostram quantos
- * filtros estão em uso.
+ * micro (como a "Pesquisa por filtros" do mercado): (1) segmento e empresa
+ * específica, (2) localização, (3) perfil da empresa e (4) preferências de
+ * contato, regime, dívida e ordem. Os dois últimos começam recolhidos e
+ * mostram quantos filtros estão em uso.
  */
 const form = defineModel<FormFiltros>({ required: true })
 defineProps<{ disabled?: boolean }>()
@@ -34,15 +67,34 @@ const UFS_PADRAO = [
   'AC', 'AL', 'AM', 'AP', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MG', 'MS', 'MT', 'PA',
   'PB', 'PE', 'PI', 'PR', 'RJ', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE', 'SP', 'TO'
 ]
-const PORTES: Porte[] = ['me', 'epp', 'demais', 'nao_informado']
+const OPCOES_PORTE: { valor: Porte; rotulo: string }[] = (['me', 'epp', 'demais', 'nao_informado'] as Porte[]).map((p) => ({
+  valor: p,
+  rotulo: porteLabels[p]
+}))
+const DICAS_REGIME: Record<Regime, string> = {
+  simples: 'Optante do Simples Nacional hoje',
+  excluido_simples: 'Já foi optante do Simples e foi excluída',
+  fora_simples: 'Nunca optou pelo Simples Nacional',
+  lucro_real: 'Declarou Lucro Real no ano mais recente (Receita)',
+  lucro_presumido: 'Declarou Lucro Presumido no ano mais recente (Receita)',
+  lucro_arbitrado: 'Declarou Lucro Arbitrado no ano mais recente (Receita)',
+  imune_isenta: 'Imune ou isenta de IRPJ no ano mais recente (Receita)'
+}
+const OPCOES_REGIME = REGIMES.map((r) => ({ valor: r, rotulo: regimeLabels[r], dica: DICAS_REGIME[r] }))
+const OPCOES_EMAIL: { valor: '' | EmailTipoFiltro; rotulo: string }[] = [
+  { valor: '', rotulo: 'Qualquer' },
+  { valor: 'corporativo', rotulo: emailTipoFiltroLabels.corporativo },
+  { valor: 'pessoal', rotulo: emailTipoFiltroLabels.pessoal }
+]
 
 const ufsCatalogo = ref<CatalogoUf[]>([])
 const naturezas = ref<CatalogoNatureza[]>([])
 let naturezasPedidas = false
 
+const abertoEspecifica = ref(false)
 const abertoLocalFino = ref(false)
 const abertoPerfil = ref(false)
-const abertoQualidade = ref(false)
+const abertoPreferencias = ref(false)
 
 const ufs = computed<CatalogoUf[]>(() => {
   if (ufsCatalogo.value.length) return [...ufsCatalogo.value].sort((a, b) => a.uf.localeCompare(b.uf))
@@ -50,14 +102,18 @@ const ufs = computed<CatalogoUf[]>(() => {
 })
 
 onMounted(async () => {
+  // Segmento carregado: abre o que está em uso.
+  const f = form.value
+  if (usadosNaEmpresaEspecifica(f) > 0) abertoEspecifica.value = true
+  if (usadosNaLocalizacaoEspecifica(f) > 0) abertoLocalFino.value = true
+  if (usadosNoPerfil(f) > 0) abrirPerfil()
+  // "Ocultar contador" vem ligado por padrão: só ele não abre o bloco.
+  if (usadosNasPreferencias(f) - (f.ocultar_contador ? 1 : 0) > 0) abertoPreferencias.value = true
   try {
     ufsCatalogo.value = (await api.get<Catalogo<CatalogoUf>>('/prospeccao/catalogos/ufs'))?.itens ?? []
   } catch {
     /* segue com as siglas fixas */
   }
-  // Segmento carregado com filtros recolhidos: abre o bloco para mostrar o que está em uso.
-  if (usadosNoPerfil(form.value) > 0) abrirPerfil()
-  if (form.value.bairros.length || form.value.ceps.length) abertoLocalFino.value = true
 })
 
 async function carregarNaturezas() {
@@ -88,6 +144,8 @@ watch(
   { immediate: true }
 )
 
+// ===== Localização =====
+
 function alternarUf(uf: string) {
   const f = form.value
   if (f.ufs.includes(uf)) {
@@ -99,10 +157,57 @@ function alternarUf(uf: string) {
   }
 }
 
-function alternarPorte(p: Porte) {
+/** "Usar meu local": marca a UF e a cidade mais próxima. */
+function usarLocal(m: MunicipioProximo) {
   const f = form.value
-  f.portes = f.portes.includes(p) ? f.portes.filter((x) => x !== p) : [...f.portes, p]
+  if (m.uf && !f.ufs.includes(m.uf)) f.ufs = [...f.ufs, m.uf]
+  if (!f.municipios.some((x) => x.codigo === m.codigo)) {
+    f.municipios = [...f.municipios, { codigo: m.codigo, nome: m.nome, uf: m.uf, empresas: 0 }]
+  }
 }
+
+// Cidades novas trazem a UF para os chips de estado.
+watch(
+  () => form.value.municipios.map((m) => m.uf).join(','),
+  () => {
+    const f = form.value
+    const faltam = [...new Set(f.municipios.map((m) => m.uf).filter((uf) => uf && !f.ufs.includes(uf)))]
+    if (faltam.length) f.ufs = [...f.ufs, ...faltam]
+  }
+)
+
+const ufsIgnoradas = computed(() => (raioAtivo(form.value) ? [] : ufsSemCidade(form.value)))
+const podeLocalFino = computed(() => localFinoPermitido(form.value))
+const centroRaio = computed(() => (form.value.municipios.length === 1 ? form.value.municipios[0] : null))
+const comRaio = computed(() => raioAtivo(form.value))
+/** O raio fica editável com uma cidade, ou com valor (para poder apagar). */
+const raioHabilitado = computed(() => !!centroRaio.value || form.value.raio_km !== null)
+
+function escolherRaio(km: number | null) {
+  form.value.raio_km = km
+}
+
+function lerRaio(v: string) {
+  const n = Number(v)
+  form.value.raio_km = v.trim() === '' || !Number.isFinite(n) ? null : n
+}
+
+function faixaHabitantesAtiva(fx: { min: number | null; max: number | null }): boolean {
+  return form.value.habitantes_min === fx.min && form.value.habitantes_max === fx.max
+}
+
+function escolherFaixaHabitantes(fx: { min: number | null; max: number | null }) {
+  const f = form.value
+  if (faixaHabitantesAtiva(fx)) {
+    f.habitantes_min = null
+    f.habitantes_max = null
+  } else {
+    f.habitantes_min = fx.min
+    f.habitantes_max = fx.max
+  }
+}
+
+// ===== Perfil =====
 
 function escolherAbertura(dias: number | null) {
   const f = form.value
@@ -114,6 +219,24 @@ function escolherAbertura(dias: number | null) {
     f.abertura_ultimos_dias = dias
   }
 }
+
+function aberturaAntigaAtiva(anos: number): boolean {
+  const f = form.value
+  return f.abertura_modo === 'intervalo' && !f.abertura_de && f.abertura_ate === dataAnosAtras(anos)
+}
+
+function escolherAberturaAntiga(anos: number) {
+  const f = form.value
+  f.abertura_modo = 'intervalo'
+  f.abertura_de = ''
+  f.abertura_ate = dataAnosAtras(anos)
+}
+
+const intervaloLivre = computed(
+  () => form.value.abertura_modo === 'intervalo' && !ATALHOS_ABERTURA_ANTIGA.some((a) => aberturaAntigaAtiva(a.anos))
+)
+
+// ===== Preferências =====
 
 // MEI = sim só existe com pessoa física incluída (o serviço responde 422 sem isso).
 watch(
@@ -129,24 +252,16 @@ watch(
   }
 )
 
-// Cidades novas trazem a UF para os chips de estado.
-watch(
-  () => form.value.municipios.map((m) => m.uf).join(','),
-  () => {
-    const f = form.value
-    const faltam = [...new Set(f.municipios.map((m) => m.uf).filter((uf) => uf && !f.ufs.includes(uf)))]
-    if (faltam.length) f.ufs = [...f.ufs, ...faltam]
-  }
-)
+// ===== Resumos e validação =====
 
-const ufsIgnoradas = computed(() => ufsSemCidade(form.value))
-const podeLocalFino = computed(() => localFinoPermitido(form.value))
+const erros = computed(() => validarFormulario(form.value))
+const avisos = computed(() => avisosFormulario(form.value))
+const colados = computed(() => (form.value.cnpjs_texto.trim() ? separarCNPJs(form.value.cnpjs_texto) : null))
+const modoCnpjs = computed(() => cnpjsDoForm(form.value).length > 0)
+const nEspecifica = computed(() => usadosNaEmpresaEspecifica(form.value))
+const nLocalFino = computed(() => usadosNaLocalizacaoEspecifica(form.value))
 const nPerfil = computed(() => usadosNoPerfil(form.value))
-const nQualidade = computed(() => usadosNaQualidade(form.value))
-const nomeCurto = computed(() => {
-  const n = form.value.nome.trim().length
-  return n > 0 && n < 3
-})
+const nPreferencias = computed(() => usadosNasPreferencias(form.value))
 
 function normalizarBairro(v: string): string | null {
   const s = v
@@ -162,41 +277,75 @@ function normalizarCep(v: string): string | null {
   const d = v.replace(/\D/g, '')
   return d.length >= 3 && d.length <= 8 ? d : null
 }
-
-function numeroOuNulo(v: string): number | null {
-  const n = Number(String(v).replace(/\./g, '').replace(',', '.'))
-  return v === '' || !Number.isFinite(n) ? null : n
-}
 </script>
 
 <template>
   <fieldset class="filtros" :disabled="disabled">
-    <!-- 1. Que tipo de empresa? -->
+    <div v-if="modoCnpjs" class="faixa amber aviso-cnpjs" role="status">
+      Busca por CNPJs: com CNPJs informados, os demais filtros não se aplicam (só a inclusão de pessoa física).
+    </div>
+
+    <!-- 1. Segmento -->
     <section class="bloco card">
       <header class="bloco-head">
         <span class="numero">1</span>
         <div>
-          <h2>Que tipo de empresa?</h2>
+          <h2>Segmento</h2>
           <p class="muted">Atividade econômica (CNAE). Escolha uma ou várias; um código curto (ex.: 56) traz a divisão inteira.</p>
         </div>
       </header>
       <CnaePicker v-model="form.cnaes" :disabled="disabled" />
+      <ImportarCnaes v-model="form.cnaes" :disabled="disabled" />
       <label class="chave">
         <input v-model="form.cnae_secundario" type="checkbox" :disabled="disabled || !form.cnaes.length" />
         Incluir CNAE secundário
         <span class="muted">(também quem tem a atividade como secundária: alcança mais empresas, com menos precisão)</span>
       </label>
+
+      <SecaoRecolhivel v-model:aberta="abertoEspecifica" titulo="Pesquisar empresa específica" :em-uso="nEspecifica" dica="por nome, CNPJ ou sócio">
+        <div class="field">
+          <label for="ff-nome">Nome da empresa contém</label>
+          <input id="ff-nome" v-model="form.nome" type="text" maxlength="80" placeholder="Na razão social ou no nome fantasia" />
+          <span v-if="erros.nome" class="error-text dica-campo" role="alert">{{ erros.nome }}</span>
+          <span v-else-if="avisos.nome" class="muted dica-campo">{{ avisos.nome }}</span>
+        </div>
+        <div class="field">
+          <label for="ff-cnpjs">CNPJs</label>
+          <textarea
+            id="ff-cnpjs"
+            v-model="form.cnpjs_texto"
+            rows="3"
+            placeholder="Um por linha ou separados por vírgula: 11.222.333/0001-81, 11222333000181…"
+          ></textarea>
+          <span v-if="colados" class="muted dica-campo">
+            {{ formatNumber(colados.validos.length) }} válidos<template v-if="colados.invalidos.length">, {{ formatNumber(colados.invalidos.length) }} inválidos</template><template v-if="colados.repetidos">, {{ formatNumber(colados.repetidos) }} repetidos</template>.
+            Até {{ formatNumber(MAX_CNPJS) }}; com CNPJs, os outros filtros não se aplicam.
+          </span>
+          <span v-if="erros.cnpjs" class="error-text dica-campo" role="alert">{{ erros.cnpjs }}</span>
+        </div>
+        <div class="field">
+          <label for="ff-socio">Nome do sócio contém</label>
+          <input id="ff-socio" v-model="form.socio_nome" type="text" maxlength="150" placeholder="Parte do nome, sem acento se preferir" />
+          <span v-if="erros.socio_nome" class="error-text dica-campo" role="alert">{{ erros.socio_nome }}</span>
+          <span v-else-if="avisos.socio_nome" class="muted dica-campo">{{ avisos.socio_nome }}</span>
+          <span v-else class="muted dica-campo">Dado público da Receita. A busca por sócio fica registrada na auditoria.</span>
+        </div>
+      </SecaoRecolhivel>
     </section>
 
-    <!-- 2. Onde? -->
+    <!-- 2. Localização -->
     <section class="bloco card">
       <header class="bloco-head">
         <span class="numero">2</span>
         <div>
-          <h2>Onde?</h2>
+          <h2>Localização</h2>
           <p class="muted">Estados e, se quiser, cidades. Sem estado nem cidade a busca vale para o Brasil todo (exige CNAE).</p>
         </div>
       </header>
+      <div class="linha-uf">
+        <span class="rotulo">Estados</span>
+        <UsarMeuLocal :disabled="disabled" @escolher="usarLocal" />
+      </div>
       <div class="ufs" role="group" aria-label="Estados">
         <button
           v-for="u in ufs"
@@ -218,14 +367,20 @@ function numeroOuNulo(v: string): number | null {
         <span v-if="ufsIgnoradas.length" class="muted aviso-uf">
           Com cidades escolhidas, a busca vale só para elas: {{ ufsIgnoradas.join(', ') }} sem cidade fica{{ ufsIgnoradas.length > 1 ? 'm' : '' }} de fora.
         </span>
+        <span v-if="comRaio && centroRaio" class="muted aviso-uf">
+          Raio de {{ formatNumber(form.raio_km) }} km em volta de {{ centroRaio.nome }}<template v-if="centroRaio.uf">/{{ centroRaio.uf }}</template>, inclusive em outros estados.
+        </span>
       </div>
 
-      <button type="button" class="recolher" :aria-expanded="abertoLocalFino" @click="abertoLocalFino = !abertoLocalFino">
-        <span class="seta" :class="{ aberta: abertoLocalFino }">›</span> Bairros e CEP
-        <span v-if="form.bairros.length + form.ceps.length" class="badge blue">{{ form.bairros.length + form.ceps.length }}</span>
-      </button>
-      <div v-if="abertoLocalFino" class="local-fino">
-        <p v-if="!podeLocalFino" class="muted">Escolha uma cidade ou um CNAE para filtrar por bairro e CEP.</p>
+      <SecaoRecolhivel
+        v-model:aberta="abertoLocalFino"
+        titulo="Localização específica"
+        :em-uso="nLocalFino"
+        dica="bairro, rua, CEP, tamanho da cidade e raio"
+      >
+        <p v-if="!podeLocalFino" class="muted dica-campo">
+          Bairro, CEP e rua precisam de uma cidade (ou raio) ou de um CNAE.
+        </p>
         <div class="form-row">
           <div class="field">
             <label>Bairros</label>
@@ -250,7 +405,93 @@ function numeroOuNulo(v: string): number | null {
             />
           </div>
         </div>
-      </div>
+        <div class="form-row rua">
+          <div class="field">
+            <label for="ff-logradouro">Rua</label>
+            <input id="ff-logradouro" v-model="form.logradouro" type="text" maxlength="150" placeholder="Av. Santos Dumont, Rua Barão…" />
+            <span v-if="erros.logradouro" class="error-text dica-campo" role="alert">{{ erros.logradouro }}</span>
+            <span v-else-if="avisos.logradouro" class="muted dica-campo">{{ avisos.logradouro }}</span>
+          </div>
+          <div class="field">
+            <label for="ff-numero">Número</label>
+            <input
+              id="ff-numero"
+              v-model="form.numero"
+              type="text"
+              inputmode="numeric"
+              maxlength="20"
+              placeholder="Exato"
+              :disabled="disabled || (!form.logradouro.trim() && !form.numero)"
+            />
+            <span v-if="erros.numero" class="error-text dica-campo" role="alert">{{ erros.numero }}</span>
+          </div>
+        </div>
+
+        <div class="field">
+          <span class="rotulo">Tamanho da cidade (habitantes, IBGE)</span>
+          <div class="opcoes">
+            <button
+              v-for="fx in FAIXAS_HABITANTES"
+              :key="fx.rotulo"
+              type="button"
+              class="chip"
+              :class="{ active: faixaHabitantesAtiva(fx) }"
+              :aria-pressed="faixaHabitantesAtiva(fx)"
+              @click="escolherFaixaHabitantes(fx)"
+            >
+              {{ fx.rotulo }}
+            </button>
+          </div>
+        </div>
+        <FaixaNumerica
+          id="ff-hab"
+          v-model:min="form.habitantes_min"
+          v-model:max="form.habitantes_max"
+          rotulo="Habitantes"
+          :passo="1000"
+          :erro="erros.habitantes"
+          :disabled="disabled"
+        />
+
+        <div class="field raio">
+          <label for="ff-raio">Raio em km</label>
+          <div class="raio-linha">
+            <input
+              id="ff-raio"
+              type="number"
+              inputmode="numeric"
+              :min="RAIO_MIN_KM"
+              :max="RAIO_MAX_KM"
+              step="1"
+              :value="form.raio_km ?? ''"
+              placeholder="Sem raio"
+              :disabled="disabled || !raioHabilitado"
+              :aria-invalid="!!erros.raio"
+              @input="lerRaio(($event.target as HTMLInputElement).value)"
+            />
+            <div class="opcoes">
+              <button
+                v-for="km in ATALHOS_RAIO"
+                :key="km"
+                type="button"
+                class="chip"
+                :class="{ active: form.raio_km === km }"
+                :aria-pressed="form.raio_km === km"
+                :disabled="disabled || !centroRaio"
+                @click="escolherRaio(km)"
+              >
+                {{ km }} km
+              </button>
+              <button v-if="form.raio_km !== null" type="button" class="chip" @click="escolherRaio(null)">Sem raio</button>
+            </div>
+          </div>
+          <span v-if="erros.raio" class="error-text dica-campo" role="alert">{{ erros.raio }}</span>
+          <span v-else-if="centroRaio" class="muted dica-campo">
+            Centro: {{ centroRaio.nome }}<template v-if="centroRaio.uf">/{{ centroRaio.uf }}</template>. Entram as cidades cujo centro fica dentro do raio.
+          </span>
+          <span v-else class="muted dica-campo">Escolha exatamente uma cidade acima: ela vira o centro do raio.</span>
+        </div>
+      </SecaoRecolhivel>
     </section>
 
     <!-- 3. Perfil da empresa -->
@@ -262,29 +503,12 @@ function numeroOuNulo(v: string): number | null {
             Perfil da empresa <span class="opcional">opcional</span>
             <span v-if="nPerfil" class="badge blue">{{ nPerfil }} em uso</span>
           </h2>
-          <p class="muted">Porte, matriz ou filial, natureza jurídica, abertura, capital, Simples, MEI e dívida ativa.</p>
+          <p class="muted">Matriz ou filial, natureza jurídica, abertura, porte e capital social.</p>
         </div>
         <span class="seta grande" :class="{ aberta: abertoPerfil }" aria-hidden="true">›</span>
       </button>
 
       <div v-if="abertoPerfil" class="bloco-corpo">
-        <div class="field">
-          <label>Porte</label>
-          <div class="opcoes">
-            <button
-              v-for="p in PORTES"
-              :key="p"
-              type="button"
-              class="chip"
-              :class="{ active: form.portes.includes(p) }"
-              :aria-pressed="form.portes.includes(p)"
-              @click="alternarPorte(p)"
-            >
-              {{ porteLabels[p] }}
-            </button>
-          </div>
-        </div>
-
         <div class="form-row">
           <div class="field">
             <label for="ff-matriz">Matriz ou filial</label>
@@ -293,16 +517,8 @@ function numeroOuNulo(v: string): number | null {
             </select>
           </div>
           <div class="field">
-            <label for="ff-simples">Simples Nacional</label>
-            <select id="ff-simples" v-model="form.simples">
-              <option v-for="(r, v) in simNaoLabels" :key="v" :value="v">{{ r }}</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="ff-mei">MEI</label>
-            <select id="ff-mei" v-model="form.mei">
-              <option v-for="(r, v) in simNaoLabels" :key="v" :value="v">{{ r }}</option>
-            </select>
+            <span class="rotulo">Porte</span>
+            <ChipsOpcoes v-model="form.portes" :opcoes="OPCOES_PORTE" nome="Porte" :disabled="disabled" />
           </div>
         </div>
 
@@ -312,7 +528,7 @@ function numeroOuNulo(v: string): number | null {
         </div>
 
         <div class="field">
-          <label>Abertura</label>
+          <span class="rotulo">Data de abertura</span>
           <div class="opcoes">
             <button type="button" class="chip" :class="{ active: form.abertura_modo === '' }" @click="escolherAbertura(null)">Qualquer data</button>
             <button
@@ -325,9 +541,17 @@ function numeroOuNulo(v: string): number | null {
             >
               Últimos {{ a.rotulo }}
             </button>
-            <button type="button" class="chip" :class="{ active: form.abertura_modo === 'intervalo' }" @click="form.abertura_modo = 'intervalo'">
-              Intervalo
+            <button
+              v-for="a in ATALHOS_ABERTURA_ANTIGA"
+              :key="`antiga-${a.anos}`"
+              type="button"
+              class="chip"
+              :class="{ active: aberturaAntigaAtiva(a.anos) }"
+              @click="escolherAberturaAntiga(a.anos)"
+            >
+              Há mais de {{ a.rotulo }}
             </button>
+            <button type="button" class="chip" :class="{ active: intervaloLivre }" @click="form.abertura_modo = 'intervalo'">De… até…</button>
           </div>
           <div v-if="form.abertura_modo === 'intervalo'" class="form-row intervalo">
             <div class="field">
@@ -339,75 +563,110 @@ function numeroOuNulo(v: string): number | null {
               <input id="ff-ab-ate" v-model="form.abertura_ate" type="date" />
             </div>
           </div>
+          <span v-if="erros.abertura" class="error-text dica-campo" role="alert">{{ erros.abertura }}</span>
+        </div>
+
+        <FaixaNumerica
+          id="ff-cap"
+          v-model:min="form.capital_min"
+          v-model:max="form.capital_max"
+          rotulo="Capital social"
+          prefixo="R$"
+          :passo="1000"
+          :erro="erros.capital"
+          :disabled="disabled"
+        />
+
+        <div class="indisponivel" aria-disabled="true">
+          <div>
+            <strong>Faturamento e equipe</strong>
+            <span class="badge gray">após o enriquecimento</span>
+          </div>
+          <p class="muted">
+            Não fazem parte dos dados públicos da Receita, então não servem de filtro aqui. Aparecem na ficha da empresa depois
+            que a lista é enriquecida.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Preferências -->
+    <section class="bloco card" :class="{ recolhido: !abertoPreferencias }">
+      <button type="button" class="bloco-head clicavel" :aria-expanded="abertoPreferencias" @click="abertoPreferencias = !abertoPreferencias">
+        <span class="numero">4</span>
+        <div>
+          <h2>
+            Preferências <span class="opcional">opcional</span>
+            <span v-if="nPreferencias" class="badge blue">{{ nPreferencias }} em uso</span>
+          </h2>
+          <p class="muted">Qualidade do contato, regime tributário, MEI, dívidas federais e como ordenar.</p>
+        </div>
+        <span class="seta grande" :class="{ aberta: abertoPreferencias }" aria-hidden="true">›</span>
+      </button>
+
+      <div v-if="abertoPreferencias" class="bloco-corpo">
+        <div class="grupo">
+          <span class="rotulo">Qualidade do contato: só empresas com</span>
+          <div class="contatos">
+            <label class="chave"><input v-model="form.com_telefone" type="checkbox" /> Telefone <span class="muted">(qualquer)</span></label>
+            <label class="chave"><input v-model="form.com_celular" type="checkbox" /> Celular</label>
+            <label class="chave"><input v-model="form.com_fixo" type="checkbox" /> Telefone fixo</label>
+            <label class="chave"><input v-model="form.com_email" type="checkbox" /> E-mail</label>
+          </div>
+        </div>
+        <div class="field">
+          <span class="rotulo">Tipo de e-mail</span>
+          <div class="opcoes" role="group" aria-label="Tipo de e-mail">
+            <button
+              v-for="o in OPCOES_EMAIL"
+              :key="o.valor"
+              type="button"
+              class="chip"
+              :class="{ active: form.email_tipo === o.valor }"
+              :aria-pressed="form.email_tipo === o.valor"
+              @click="form.email_tipo = o.valor"
+            >
+              {{ o.rotulo }}
+            </button>
+          </div>
+        </div>
+        <label class="chave">
+          <input v-model="form.ocultar_contador" type="checkbox" />
+          Ocultar contato de contador
+          <span class="muted">(telefone ou e-mail repetido em muitas empresas, ou de contabilidade)</span>
+        </label>
+
+        <div class="field regime">
+          <span class="rotulo">Regime tributário</span>
+          <ChipsOpcoes v-model="form.regimes" :opcoes="OPCOES_REGIME" nome="Regime tributário" :disabled="disabled" />
+          <span class="muted dica-campo">Marque um ou mais. Lucro Real, Presumido, Arbitrado e Imunes vêm da declaração mais recente à Receita.</span>
         </div>
 
         <div class="form-row">
           <div class="field">
-            <label for="ff-cap-min">Capital social mínimo (R$)</label>
-            <input
-              id="ff-cap-min"
-              type="number"
-              min="0"
-              step="1000"
-              :value="form.capital_min ?? ''"
-              placeholder="Sem mínimo"
-              @input="form.capital_min = numeroOuNulo(($event.target as HTMLInputElement).value)"
-            />
+            <label for="ff-mei">MEI</label>
+            <select id="ff-mei" v-model="form.mei">
+              <option v-for="(r, v) in simNaoLabels" :key="v" :value="v">{{ r }}</option>
+            </select>
           </div>
           <div class="field">
-            <label for="ff-cap-max">Capital social máximo (R$)</label>
-            <input
-              id="ff-cap-max"
-              type="number"
-              min="0"
-              step="1000"
-              :value="form.capital_max ?? ''"
-              placeholder="Sem máximo"
-              @input="form.capital_max = numeroOuNulo(($event.target as HTMLInputElement).value)"
-            />
-          </div>
-        </div>
-
-        <div class="form-row">
-          <div class="field">
-            <label for="ff-divida">Dívida ativa (PGFN)</label>
+            <label for="ff-divida">Dívidas federais (PGFN)</label>
             <select id="ff-divida" v-model="form.divida">
               <option v-for="(r, v) in dividaFiltroLabels" :key="v" :value="v">{{ r }}</option>
             </select>
           </div>
-          <template v-if="form.divida !== 'sem'">
-            <div class="field">
-              <label for="ff-div-min">Dívida mínima (R$)</label>
-              <input
-                id="ff-div-min"
-                type="number"
-                min="0"
-                step="1000"
-                :value="form.divida_min ?? ''"
-                placeholder="Sem mínimo"
-                @input="form.divida_min = numeroOuNulo(($event.target as HTMLInputElement).value)"
-              />
-            </div>
-            <div class="field">
-              <label for="ff-div-max">Dívida máxima (R$)</label>
-              <input
-                id="ff-div-max"
-                type="number"
-                min="0"
-                step="1000"
-                :value="form.divida_max ?? ''"
-                placeholder="Sem máximo"
-                @input="form.divida_max = numeroOuNulo(($event.target as HTMLInputElement).value)"
-              />
-            </div>
-          </template>
         </div>
-
-        <div class="field">
-          <label for="ff-nome">Nome contém</label>
-          <input id="ff-nome" v-model="form.nome" type="text" maxlength="80" placeholder="Na razão social ou no nome fantasia" />
-          <span v-if="nomeCurto" class="muted">Digite pelo menos 3 letras.</span>
-        </div>
+        <FaixaNumerica
+          v-if="form.divida !== 'sem'"
+          id="ff-div"
+          v-model:min="form.divida_min"
+          v-model:max="form.divida_max"
+          rotulo="Faixa da dívida"
+          prefixo="R$"
+          :passo="1000"
+          :erro="erros.divida"
+          :disabled="disabled"
+        />
 
         <label class="chave pf" :class="{ ligada: form.incluir_pf }">
           <input v-model="form.incluir_pf" type="checkbox" />
@@ -416,36 +675,9 @@ function numeroOuNulo(v: string): number | null {
             <span class="aviso-pf">São pessoas físicas: a LGPD se aplica ao contato. A escolha fica registrada na auditoria.</span>
           </span>
         </label>
-      </div>
-    </section>
 
-    <!-- 4. Qualidade do contato e ordem -->
-    <section class="bloco card" :class="{ recolhido: !abertoQualidade }">
-      <button type="button" class="bloco-head clicavel" :aria-expanded="abertoQualidade" @click="abertoQualidade = !abertoQualidade">
-        <span class="numero">4</span>
-        <div>
-          <h2>
-            Qualidade do contato e ordem <span class="opcional">opcional</span>
-            <span v-if="nQualidade" class="badge blue">{{ nQualidade }} em uso</span>
-          </h2>
-          <p class="muted">Só empresas com celular, telefone ou e-mail; sem contato de contador; quem vem primeiro.</p>
-        </div>
-        <span class="seta grande" :class="{ aberta: abertoQualidade }" aria-hidden="true">›</span>
-      </button>
-
-      <div v-if="abertoQualidade" class="bloco-corpo">
-        <div class="chaves">
-          <label class="chave"><input v-model="form.com_celular" type="checkbox" /> Só com celular</label>
-          <label class="chave"><input v-model="form.com_telefone" type="checkbox" /> Só com telefone</label>
-          <label class="chave"><input v-model="form.com_email" type="checkbox" /> Só com e-mail</label>
-          <label class="chave">
-            <input v-model="form.ocultar_contador" type="checkbox" />
-            Ocultar contato de contador
-            <span class="muted">(telefone ou e-mail repetido em muitas empresas, ou de contabilidade)</span>
-          </label>
-        </div>
         <div class="field ordem">
-          <label for="ff-ordem">Ordenar por</label>
+          <label for="ff-ordem">Como ordenar</label>
           <select id="ff-ordem" v-model="form.ordem">
             <option v-for="o in ORDENS" :key="o" :value="o">{{ ordemLabels[o] }}</option>
           </select>
@@ -467,6 +699,9 @@ function numeroOuNulo(v: string): number | null {
 }
 .filtros:disabled {
   opacity: 0.6;
+}
+.aviso-cnpjs {
+  font-size: 13.5px;
 }
 .bloco {
   padding: 18px 20px;
@@ -544,6 +779,14 @@ function numeroOuNulo(v: string): number | null {
 .bloco-corpo {
   margin-top: 16px;
 }
+.rotulo {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ci-text-2);
+}
+.dica-campo {
+  font-size: 12.5px;
+}
 .chave {
   display: flex;
   align-items: flex-start;
@@ -557,11 +800,22 @@ function numeroOuNulo(v: string): number | null {
 .chave .muted {
   font-size: 12.5px;
 }
-.chaves .chave {
-  margin-top: 2px;
+.grupo {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+.contatos {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 0 12px;
+}
+.contatos .chave {
+  margin-top: 0;
 }
 .chave.pf {
-  margin-top: 14px;
+  margin: 4px 0 14px;
   padding: 10px 12px;
   border-radius: 8px;
   border: 1px solid var(--ci-border);
@@ -577,6 +831,14 @@ function numeroOuNulo(v: string): number | null {
   color: var(--ci-text-2);
   margin-top: 2px;
 }
+.linha-uf {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
 .ufs {
   display: flex;
   flex-wrap: wrap;
@@ -588,25 +850,10 @@ function numeroOuNulo(v: string): number | null {
   justify-content: center;
 }
 .cidades {
-  margin-bottom: 8px;
+  margin-bottom: 4px;
 }
 .aviso-uf {
   font-size: 12.5px;
-}
-.recolher {
-  border: none;
-  background: none;
-  padding: 4px 0;
-  font: inherit;
-  font-size: 13.5px;
-  color: var(--ci-purple-dark);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.local-fino {
-  margin-top: 8px;
 }
 .opcoes {
   display: flex;
@@ -616,8 +863,57 @@ function numeroOuNulo(v: string): number | null {
 .intervalo {
   margin-top: 10px;
 }
+.rua {
+  grid-template-columns: 3fr 1fr;
+}
+.raio-linha {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.raio-linha input {
+  width: 120px;
+}
+.regime {
+  margin-top: 14px;
+}
+.indisponivel {
+  margin-top: 4px;
+  padding: 12px 14px;
+  border: 1px dashed var(--ci-border);
+  border-radius: 8px;
+  background: var(--ci-bg);
+  color: var(--ci-text-3);
+  cursor: not-allowed;
+}
+.indisponivel > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.indisponivel p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+}
 .ordem {
-  max-width: 280px;
-  margin-top: 12px;
+  max-width: 320px;
+  margin-top: 4px;
+}
+@media (max-width: 640px) {
+  .bloco {
+    padding: 14px;
+  }
+  .form-row,
+  .rua {
+    grid-template-columns: 1fr;
+  }
+  .ordem {
+    max-width: none;
+  }
+  .chip.uf {
+    min-width: 40px;
+  }
 }
 </style>

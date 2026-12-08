@@ -146,6 +146,8 @@ func subirDados(t *testing.T) *dadosFalso {
 				"carga": map[string]any{"estado": "ociosa", "percentual": 0, "etapa": "", "erro": "", "arquivos": []any{}}})
 		case strings.HasPrefix(r.URL.Path, "/v1/catalogos/"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"itens": []map[string]any{{"codigo": "5611201", "descricao": "Restaurantes e similares", "nivel": "subclasse"}}, "consulta": r.URL.RawQuery})
+		case r.URL.Path == "/v1/municipios/proximo":
+			_ = json.NewEncoder(w).Encode(map[string]any{"codigo": 1389, "nome": "FORTALEZA", "uf": "CE", "distancia_km": 2.5, "consulta": r.URL.RawQuery})
 		case r.URL.Path == "/v1/empresas/contagem":
 			_, _ = w.Write([]byte(`{"total":1234,"total_modo":"exato","parciais":{"com_celular":800,"com_email":600,"com_divida":50}}`))
 		case r.URL.Path == "/v1/empresas/previa":
@@ -530,6 +532,83 @@ func TestRepassesDaProspeccao(t *testing.T) {
 	if a.usado() != 0 {
 		t.Fatal("contar, pré-visualizar e listar candidatos é grátis")
 	}
+}
+
+func TestRepasseDosFiltrosNovos(t *testing.T) {
+	a := montar(t, true)
+	a.licenciar("profissional")
+	// Os filtros novos e as ordens novas chegam ao serviço como vieram: o
+	// painel não tem lista de campos permitidos.
+	corpo := `{"filtros":{"raio_km":50,"raio_municipio":1389,"regimes":["lucro_presumido","excluido_simples"],"logradouro":"av beira mar",` +
+		`"numero":"100","habitantes_min":1000,"habitantes_max":50000,"com_fixo":true,"email_tipo":"pessoal","socio_nome":"maria"},"ordem":"capital_asc"}`
+	if r := a.api("POST", "/previa", corpo); r.status != http.StatusOK {
+		t.Fatalf("prévia: %d %s", r.status, r.bruto)
+	}
+	if got := string(a.dados.ultimoCorpo()); got != corpo {
+		t.Fatalf("o corpo da prévia deve chegar como veio: %s", got)
+	}
+	for _, ordem := range []string{"municipio", "razao"} {
+		c := `{"pedido_id":"p","filtros":{"ufs":["CE"],"com_fixo":true},"ordem":"` + ordem + `"}`
+		if r := a.api("POST", "/candidatos", c); r.status != http.StatusOK {
+			t.Fatalf("candidatos (%s): %d %s", ordem, r.status, r.bruto)
+		}
+		if !strings.Contains(string(a.dados.ultimoCorpo()), `"ordem":"`+ordem+`"`) || !strings.Contains(string(a.dados.ultimoCorpo()), `"com_fixo":true`) {
+			t.Fatalf("candidatos repassados: %s", a.dados.ultimoCorpo())
+		}
+	}
+	// 422 do serviço para um filtro novo inválido vira filtro_invalido.
+	a.dados.mu.Lock()
+	a.dados.responder = func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+		if r.URL.Path != "/v1/empresas/contagem" {
+			return false
+		}
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"erro":"o raio deve ficar entre 1 e 300 km"}`))
+		return true
+	}
+	a.dados.mu.Unlock()
+	r := a.api("POST", "/contagem", `{"filtros":{"raio_km":500,"raio_municipio":1389}}`)
+	exigirErro(t, r, http.StatusUnprocessableEntity, "filtro_invalido")
+	if r.corpo["error"] != "o raio deve ficar entre 1 e 300 km" {
+		t.Fatalf("mensagem do serviço: %s", r.bruto)
+	}
+}
+
+func TestMunicipioProximoNoPainel(t *testing.T) {
+	a := montar(t, true)
+	a.licenciar("profissional")
+	exigirErro(t, a.pedir("GET", "/municipios/proximo?lat=-3.7&lon=-38.5", "", nil), http.StatusUnauthorized, "nao_autorizado")
+	for _, q := range []string{"", "?lat=-3.7", "?lat=abc&lon=-38.5", "?lat=-91&lon=0", "?lat=0&lon=180.5", "?lat=NaN&lon=0"} {
+		exigirErro(t, a.api("GET", "/municipios/proximo"+q, nil), http.StatusUnprocessableEntity, "filtro_invalido")
+	}
+	if a.dados.total("/v1/municipios/proximo") != 0 {
+		t.Fatal("coordenada inválida não chega ao serviço")
+	}
+	r := a.api("GET", "/municipios/proximo?lat=-3.7319&lon=-38.5267&extra=1", nil)
+	if r.status != http.StatusOK || r.corpo["codigo"] != float64(1389) || r.corpo["uf"] != "CE" || r.corpo["distancia_km"] != 2.5 {
+		t.Fatalf("município próximo: %d %s", r.status, r.bruto)
+	}
+	if r.corpo["consulta"] != "lat=-3.7319&lon=-38.5267" {
+		t.Fatalf("só lat e lon seguem para o serviço: %v", r.corpo["consulta"])
+	}
+	if a.usado() != 0 {
+		t.Fatal("o município mais próximo é grátis")
+	}
+	// Serviço sem a rota ou fora do ar: erros traduzidos.
+	a.dados.mu.Lock()
+	a.dados.responder = func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"erro":"nenhum município com coordenadas na base"}`))
+		return true
+	}
+	a.dados.mu.Unlock()
+	exigirErro(t, a.api("GET", "/municipios/proximo?lat=-3.7&lon=-38.5", nil), http.StatusNotFound, "nao_encontrado")
+	a.dados.srv.Close()
+	exigirErro(t, a.api("GET", "/municipios/proximo?lat=-3.7&lon=-38.5", nil), http.StatusServiceUnavailable, "base_em_carga")
+
+	sem := montar(t, false)
+	sem.licenciar("profissional")
+	exigirErro(t, sem.api("GET", "/municipios/proximo?lat=-3.7&lon=-38.5", nil), http.StatusServiceUnavailable, "base_em_carga")
 }
 
 func TestErrosDoServicoViramErrosComAsDuasChaves(t *testing.T) {

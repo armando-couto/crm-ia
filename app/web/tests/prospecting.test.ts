@@ -6,15 +6,23 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '../src/stores/auth'
 import ProspectingView from '../src/views/ProspectingView.vue'
 import {
+  avisosFormulario,
+  dataAnosAtras,
   deFiltros,
   formVazio,
+  lerCodigosCnae,
+  mesclarCnaes,
   paraFiltros,
   resumoFiltros,
   sugerirNome,
+  temErros,
   tetoQuantidade,
-  usadosNoPerfil
+  usadosNaLocalizacaoEspecifica,
+  usadosNasPreferencias,
+  usadosNoPerfil,
+  validarFormulario
 } from '../src/components/prospeccao/filtros'
-import type { Contagem, ResumoPlataforma } from '../src/types-prospeccao'
+import { ORDENS, ordemLabels, temFiltroObrigatorio, type Contagem, type ResumoPlataforma } from '../src/types-prospeccao'
 
 const push = vi.fn()
 const replace = vi.fn()
@@ -112,6 +120,11 @@ function botao(wrapper: ReturnType<typeof mount>, texto: string) {
   return wrapper.findAll('button').find((b) => b.text().trim() === texto)!
 }
 
+/** Cabeçalho de um trecho recolhível ("Localização específica"). */
+function secao(wrapper: ReturnType<typeof mount>, titulo: string) {
+  return wrapper.findAll('button.secao-head').find((b) => b.find('.titulo').text() === titulo)!
+}
+
 function noBody<T extends Element = HTMLElement>(seletor: string): T | null {
   return document.body.querySelector<T>(seletor)
 }
@@ -193,6 +206,222 @@ describe('filtros do formulário', () => {
     form.municipios = [{ codigo: 1389, nome: 'Fortaleza', uf: 'CE', empresas: 1 }]
     expect(sugerirNome(form)).toBe('Restaurantes · Fortaleza/CE')
     expect(resumoFiltros({ ufs: ['CE'], cnaes: [5611201], com_celular: true })).toBe('CNAE 5611-2/01 · CE · com celular')
+    expect(resumoFiltros({ raio_km: 50, raio_municipio: 1389, regimes: ['lucro_real', 'lucro_presumido'], socio_nome: 'MARIA', email_tipo: 'corporativo' })).toBe(
+      'raio de 50 km · Lucro Real ou Lucro Presumido · sócio "MARIA" · e-mail corporativo'
+    )
+    form.raio_km = 50
+    expect(sugerirNome(form)).toBe('Restaurantes · Fortaleza/CE + 50 km')
+  })
+})
+
+describe('filtros novos (pesquisa por filtros)', () => {
+  const fortaleza = { codigo: 1389, nome: 'Fortaleza', uf: 'CE', empresas: 1 }
+  const caucaia = { codigo: 1373, nome: 'Caucaia', uf: 'CE', empresas: 1 }
+
+  it('manda regime, rua, número, habitantes, fixo, tipo de e-mail e sócio só quando filtram', () => {
+    const form = formVazio()
+    form.ufs = ['CE']
+    form.regimes = ['lucro_real', 'simples']
+    form.logradouro = '  Av. Santos Dumont '
+    form.numero = '1500'
+    form.habitantes_min = 100000
+    form.habitantes_max = 0
+    form.com_fixo = true
+    form.email_tipo = 'pessoal'
+    form.socio_nome = ' Maria '
+    const f = paraFiltros(form)
+    // Regimes na ordem do contrato.
+    expect(f.regimes).toEqual(['simples', 'lucro_real'])
+    expect(f.logradouro).toBe('Av. Santos Dumont')
+    expect(f.numero).toBe('1500')
+    expect(f.habitantes_min).toBe(100000)
+    expect(f.habitantes_max).toBeUndefined()
+    expect(f).toMatchObject({ com_fixo: true, email_tipo: 'pessoal', socio_nome: 'Maria' })
+
+    // Número sem rua e sócio curto não vão.
+    form.logradouro = ''
+    form.socio_nome = 'Ma'
+    const g = paraFiltros(form)
+    expect(g.numero).toBeUndefined()
+    expect(g.socio_nome).toBeUndefined()
+  })
+
+  it('raio com uma cidade vira centro e dispensa UF e cidades; com duas cidades não vale', () => {
+    const form = formVazio()
+    form.ufs = ['CE']
+    form.municipios = [fortaleza]
+    form.raio_km = 50
+    form.bairros = ['ALDEOTA']
+    const f = paraFiltros(form)
+    expect(f).toMatchObject({ raio_km: 50, raio_municipio: 1389 })
+    expect(f.municipios).toBeUndefined()
+    expect(f.ufs).toBeUndefined()
+    // O raio delimita o lugar: bairro (conferido na ficha) também vale.
+    expect(f.bairros).toEqual(['ALDEOTA'])
+    expect(temFiltroObrigatorio(f)).toBe(true)
+
+    form.municipios = [fortaleza, caucaia]
+    const g = paraFiltros(form)
+    expect(g.raio_km).toBeUndefined()
+    expect(g.municipios).toEqual([1389, 1373])
+    expect(validarFormulario(form).raio).toContain('exatamente uma cidade')
+  })
+
+  it('CNPJs informados levam só a lista (e a inclusão de pessoa física)', () => {
+    const form = formVazio()
+    form.ufs = ['CE']
+    form.regimes = ['simples']
+    form.cnpjs_texto = '11.222.333/0001-81\nxx\n11222333000181'
+    form.incluir_pf = true
+    expect(paraFiltros(form)).toEqual({ cnpjs: ['11222333000181'], incluir_pf: true })
+  })
+
+  it('valida faixas, datas, raio e número como o contrato', () => {
+    const form = formVazio()
+    expect(validarFormulario(form)).toEqual({})
+    form.capital_min = 50000
+    form.capital_max = 1000
+    form.divida_min = 10
+    form.divida_max = 5
+    form.habitantes_min = -1
+    form.abertura_modo = 'intervalo'
+    form.abertura_de = '2024-05-01'
+    form.abertura_ate = '2020-01-01'
+    form.raio_km = 301
+    form.municipios = [fortaleza]
+    form.numero = '10'
+    const erros = validarFormulario(form)
+    expect(erros.capital).toBe('O mínimo é maior que o máximo.')
+    expect(erros.divida).toBe('O mínimo é maior que o máximo.')
+    expect(erros.habitantes).toBe('Use valores positivos.')
+    expect(erros.abertura).toBe('A data inicial é depois da final.')
+    expect(erros.raio).toBe('O raio vai de 1 a 300 km.')
+    expect(erros.numero).toBe('Informe a rua para filtrar pelo número.')
+    expect(temErros(erros)).toBe(true)
+
+    // Sem dívida, a faixa da dívida não importa.
+    form.divida = 'sem'
+    expect(validarFormulario(form).divida).toBeUndefined()
+
+    // Nome e sócio curtos só avisam: não impedem a contagem.
+    const curto = formVazio()
+    curto.ufs = ['CE']
+    curto.nome = 'ab'
+    curto.socio_nome = 'x'
+    expect(temErros(validarFormulario(curto))).toBe(false)
+    const avisos = avisosFormulario(curto)
+    expect(avisos.nome).toBeTruthy()
+    expect(avisos.socio_nome).toBeTruthy()
+    // Nome com só a UF: o serviço exige cidade ou CNAE (422).
+    curto.nome = 'Padaria'
+    expect(validarFormulario(curto).nome).toContain('escolha também uma cidade')
+    curto.cnaes = [{ codigo: '1091102', descricao: 'Padaria', nivel: 'subclasse' }]
+    expect(validarFormulario(curto).nome).toBeUndefined()
+
+    // Sócio e rua seguem a mesma regra do nome (cidade, raio ou CNAE).
+    const soUF = formVazio()
+    soUF.ufs = ['CE']
+    soUF.socio_nome = 'Maria'
+    soUF.logradouro = 'Av. Beira Mar'
+    const errosUF = validarFormulario(soUF)
+    expect(errosUF.socio_nome).toContain('cidade')
+    expect(errosUF.logradouro).toContain('cidade')
+    soUF.municipios = [fortaleza]
+    soUF.raio_km = 30
+    expect(validarFormulario(soUF)).toEqual({})
+    expect(paraFiltros(soUF)).toMatchObject({ raio_municipio: 1389, socio_nome: 'Maria', logradouro: 'Av. Beira Mar' })
+
+    // Rua curta (como o serviço conta: sem espaços) só avisa e não vai.
+    soUF.logradouro = 'r a'
+    soUF.numero = '10'
+    expect(avisosFormulario(soUF).logradouro).toBeTruthy()
+    expect(paraFiltros(soUF).logradouro).toBeUndefined()
+    expect(paraFiltros(soUF).numero).toBeUndefined()
+
+    const muitos = formVazio()
+    muitos.cnpjs_texto = Array.from({ length: 5001 }, (_, i) => String(i).padStart(12, '0')).join('\n')
+    // Os gerados não têm dígito válido: nenhum conta, sem erro.
+    expect(validarFormulario(muitos).cnpjs).toBeUndefined()
+  })
+
+  it('reconstrói os filtros novos e converte o "simples" de segmentos antigos', () => {
+    const form = deFiltros(
+      {
+        raio_km: 25,
+        raio_municipio: 1389,
+        regimes: ['imune_isenta'],
+        logradouro: 'RUA DAS FLORES',
+        numero: '10',
+        habitantes_min: 20000,
+        habitantes_max: 100000,
+        com_fixo: true,
+        email_tipo: 'corporativo',
+        socio_nome: 'MARIA',
+        nome: 'PADARIA'
+      },
+      'capital_asc',
+      { municipios: [fortaleza] }
+    )
+    expect(form.municipios).toEqual([fortaleza])
+    expect(form.raio_km).toBe(25)
+    expect(form.ordem).toBe('capital_asc')
+    expect(usadosNaLocalizacaoEspecifica(form)).toBe(3)
+    expect(paraFiltros(form)).toEqual({
+      raio_km: 25,
+      raio_municipio: 1389,
+      regimes: ['imune_isenta'],
+      logradouro: 'RUA DAS FLORES',
+      numero: '10',
+      habitantes_min: 20000,
+      habitantes_max: 100000,
+      com_fixo: true,
+      email_tipo: 'corporativo',
+      socio_nome: 'MARIA',
+      nome: 'PADARIA'
+    })
+
+    expect(deFiltros({ ufs: ['CE'], simples: 'sim' }).regimes).toEqual(['simples'])
+    expect(deFiltros({ ufs: ['CE'], simples: 'nao' }).regimes).toEqual(['excluido_simples', 'fora_simples'])
+    expect(deFiltros({ cnpjs: ['11222333000181'] }).cnpjs_texto).toBe('11222333000181')
+    // Fixo, tipo de e-mail, regime e ordem (o segmento não oculta contador).
+    expect(usadosNasPreferencias(form)).toBe(4)
+  })
+
+  it('lê códigos de CNAE colados em qualquer formato e junta sem repetir', () => {
+    const lidos = lerCodigosCnae('5611-2/01 - Restaurantes e similares\n56.11-2, 47; 4711302 111301 12345678 5611201')
+    expect(lidos.codigos).toEqual(['5611201', '56112', '47', '4711302', '0111301'])
+    expect(lidos.invalidos).toEqual(['12345678'])
+
+    const atuais = [
+      { codigo: '4711302', descricao: 'Supermercados', nivel: 'subclasse' as const },
+      { codigo: '56', descricao: 'Alimentação', nivel: 'divisao' as const }
+    ]
+    const { lista, ignorados } = mesclarCnaes(atuais, [
+      { codigo: '5611201', descricao: 'Restaurantes', nivel: 'subclasse' },
+      { codigo: '47', descricao: 'Comércio varejista', nivel: 'divisao' },
+      { codigo: '1091102', descricao: 'Padaria', nivel: 'subclasse' }
+    ])
+    // 5611201 já está em 56; 47 inteira dispensa o 4711302.
+    expect(ignorados.map((c) => c.codigo)).toEqual(['5611201'])
+    expect(lista.map((c) => c.codigo)).toEqual(['56', '47', '1091102'])
+  })
+
+  it('oferece todas as ordens com os rótulos da tela', () => {
+    expect(ORDENS.map((o) => ordemLabels[o])).toEqual([
+      'Melhores contatos',
+      'Mais recentes',
+      'Mais antigas',
+      'Maior capital',
+      'Menor capital',
+      'Município',
+      'Maiores dívidas',
+      'Razão social A-Z',
+      'Aleatória'
+    ])
+  })
+
+  it('calcula a data de "há mais de N anos"', () => {
+    expect(dataAnosAtras(5, new Date(2026, 11, 8))).toBe('2021-12-08')
   })
 })
 
@@ -348,7 +577,8 @@ describe('tela Gerar listas', () => {
               tem_email: false,
               tem_divida: true,
               socios_qtd: 2,
-              qualidade: 60
+              qualidade: 60,
+              regime: 'lucro_presumido'
             }
           ]
         }
@@ -375,6 +605,179 @@ describe('tela Gerar listas', () => {
     expect(texto).toContain('Pão Bom')
     expect(texto).toContain('11.222.333/0001-81')
     expect(texto).toContain('Muitas empresas para esta ordenação; mostrando os melhores contatos')
+    expect(texto).toContain('Lucro Presumido')
+    wrapper.unmount()
+  })
+
+  it('importa uma lista de CNAEs colada, conferindo no catálogo', async () => {
+    vi.useFakeTimers()
+    responder = respostasPadrao(resumo(), (_m, caminho) => {
+      if (caminho.startsWith('/prospeccao/catalogos/cnaes?codigos='))
+        return { itens: [{ codigo: '5611201', descricao: 'Restaurantes e similares', nivel: 'subclasse' }, { codigo: '47', descricao: 'Comércio varejista', nivel: 'divisao' }] }
+      return undefined
+    })
+    const wrapper = mount(ProspectingView, { global: { stubs } })
+    await flushPromises()
+
+    await botao(wrapper, 'Importar lista de CNAEs').trigger('click')
+    await wrapper.find('#ic-texto').setValue('5611-2/01\n47\n9999-9/99')
+    expect(wrapper.text()).toContain('3 códigos')
+    await botao(wrapper, 'Incluir atividades').trigger('click')
+    await flushPromises()
+
+    expect(chamadas.some((c) => c.caminho === '/prospeccao/catalogos/cnaes?codigos=5611201,47,9999999')).toBe(true)
+    expect(wrapper.text()).toContain('Restaurantes e similares')
+    expect(wrapper.text()).toContain('2 atividades incluídas')
+    expect(wrapper.text()).toContain('não encontrado: 9999-9/99')
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+    const contagem = chamadas.filter((c) => c.caminho === '/prospeccao/contagem').pop()!
+    expect(contagem.corpo.filtros).toMatchObject({ cnaes: [5611201], cnae_prefixos: ['47'] })
+  })
+
+  it('"usar meu local" marca a UF e a cidade mais próxima, e o raio usa a cidade como centro', async () => {
+    vi.useFakeTimers()
+    const getCurrentPosition = vi.fn((ok: PositionCallback) =>
+      ok({ coords: { latitude: -3.731862, longitude: -38.526669 } } as GeolocationPosition)
+    )
+    Object.defineProperty(navigator, 'geolocation', { value: { getCurrentPosition }, configurable: true })
+    responder = respostasPadrao(resumo(), (_m, caminho) => {
+      if (caminho.startsWith('/prospeccao/municipios/proximo')) return { codigo: 1389, nome: 'Fortaleza', uf: 'CE', distancia_km: 3.2 }
+      return undefined
+    })
+    const wrapper = mount(ProspectingView, { global: { stubs } })
+    await flushPromises()
+
+    await botao(wrapper, '⌖ Usar meu local').trigger('click')
+    await flushPromises()
+    expect(chamadas.some((c) => c.caminho === '/prospeccao/municipios/proximo?lat=-3.732&lon=-38.527')).toBe(true)
+    expect(wrapper.text()).toContain('Fortaleza/CE escolhida (a 3 km)')
+    expect(botaoUf(wrapper, 'CE').classes()).toContain('active')
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+    expect(chamadas.filter((c) => c.caminho === '/prospeccao/contagem').pop()!.corpo.filtros).toMatchObject({ municipios: [1389] })
+
+    // Raio de 50 km em volta de Fortaleza.
+    await secao(wrapper, 'Localização específica').trigger('click')
+    expect(wrapper.text()).toContain('Centro: Fortaleza/CE')
+    await botao(wrapper, '50 km').trigger('click')
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+    const corpo = chamadas.filter((c) => c.caminho === '/prospeccao/contagem').pop()!.corpo
+    expect(corpo.filtros).toEqual({ raio_km: 50, raio_municipio: 1389, ocultar_contador: true })
+    expect(wrapper.text()).toContain('Raio de 50 km em volta de Fortaleza/CE')
+    delete (navigator as any).geolocation
+  })
+
+  it('sem permissão de localização explica o que fazer', async () => {
+    const getCurrentPosition = vi.fn((_ok: PositionCallback, falha: PositionErrorCallback) => falha({ code: 1 } as GeolocationPositionError))
+    Object.defineProperty(navigator, 'geolocation', { value: { getCurrentPosition }, configurable: true })
+    responder = respostasPadrao(resumo())
+    const wrapper = mount(ProspectingView, { global: { stubs } })
+    await flushPromises()
+    await botao(wrapper, '⌖ Usar meu local').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('não deu permissão de localização')
+    expect(chamadas.some((c) => c.caminho.startsWith('/prospeccao/municipios/proximo'))).toBe(false)
+    delete (navigator as any).geolocation
+  })
+
+  it('filtro inválido mostra o erro no campo e não conta', async () => {
+    vi.useFakeTimers()
+    responder = respostasPadrao(resumo())
+    const wrapper = mount(ProspectingView, { global: { stubs } })
+    await flushPromises()
+    await botaoUf(wrapper, 'CE').trigger('click')
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+    const antes = chamadas.filter((c) => c.caminho === '/prospeccao/contagem').length
+
+    await wrapper.findAll('button.bloco-head')[0].trigger('click')
+    expect(wrapper.text()).toContain('Faturamento e equipe')
+    expect(wrapper.text()).toContain('após o enriquecimento')
+    await wrapper.find('#ff-cap-min').setValue('50000')
+    await wrapper.find('#ff-cap-max').setValue('1000')
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+    expect(wrapper.text()).toContain('O mínimo é maior que o máximo.')
+    expect(wrapper.find('.rodape-contagem').text()).toContain('Corrija os filtros destacados')
+    expect(chamadas.filter((c) => c.caminho === '/prospeccao/contagem')).toHaveLength(antes)
+    expect(botao(wrapper, 'Gerar lista').attributes('disabled')).toBeDefined()
+
+    await wrapper.find('#ff-cap-max').setValue('')
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+    expect(chamadas.filter((c) => c.caminho === '/prospeccao/contagem').pop()!.corpo.filtros).toMatchObject({ ufs: ['CE'], capital_min: 50000 })
+  })
+
+  it('preferências: regime, contato, tipo de e-mail e todas as ordens vão para a contagem', async () => {
+    vi.useFakeTimers()
+    responder = respostasPadrao(resumo())
+    const wrapper = mount(ProspectingView, { global: { stubs } })
+    await flushPromises()
+    await botaoUf(wrapper, 'CE').trigger('click')
+    await wrapper.findAll('button.bloco-head')[1].trigger('click')
+
+    const regimes = wrapper.findAll('[aria-label="Regime tributário"] button').map((b) => b.text())
+    expect(regimes).toEqual([
+      'Simples Nacional',
+      'Excluído do Simples',
+      'Fora do Simples',
+      'Lucro Real',
+      'Lucro Presumido',
+      'Lucro Arbitrado',
+      'Imunes/Isentas'
+    ])
+    await botao(wrapper, 'Lucro Presumido').trigger('click')
+    await botao(wrapper, 'Excluído do Simples').trigger('click')
+    await botao(wrapper, 'Corporativo').trigger('click')
+    const fixo = wrapper.findAll('.contatos input')[2]
+    await fixo.setValue(true)
+    const opcoes = wrapper.findAll('#ff-ordem option').map((o) => o.text())
+    expect(opcoes).toContain('Menor capital')
+    expect(opcoes).toContain('Razão social A-Z')
+    expect(opcoes).toContain('Município')
+    await wrapper.find('#ff-ordem').setValue('razao')
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+
+    const filtros = chamadas.filter((c) => c.caminho === '/prospeccao/contagem').pop()!.corpo.filtros
+    expect(filtros).toEqual({
+      ufs: ['CE'],
+      regimes: ['excluido_simples', 'lucro_presumido'],
+      com_fixo: true,
+      email_tipo: 'corporativo',
+      ocultar_contador: true
+    })
+    // Regime, fixo, tipo de e-mail, ocultar contador (padrão) e ordem.
+    expect(wrapper.text()).toContain('5 em uso')
+  })
+
+  it('CNPJs em "Pesquisar empresa específica" geram lista de origem cnpjs', async () => {
+    vi.useFakeTimers()
+    responder = respostasPadrao(resumo(), (metodo, caminho) => {
+      if (metodo === 'POST' && caminho === '/prospeccao/listas') return { lista: { id: 11, nome: 'Clientes' }, job: { id: 2 } }
+      if (caminho === '/prospeccao/contagem') return { total: 1, total_modo: 'exato', parciais: null }
+      return undefined
+    })
+    const wrapper = mount(ProspectingView, { global: { stubs }, attachTo: document.body })
+    await flushPromises()
+    await secao(wrapper, 'Pesquisar empresa específica').trigger('click')
+    await wrapper.find('#ff-cnpjs').setValue('11.222.333/0001-81\n123')
+    expect(wrapper.text()).toContain('1 válidos, 1 inválidos')
+    expect(wrapper.text()).toContain('os demais filtros não se aplicam')
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+    expect(chamadas.filter((c) => c.caminho === '/prospeccao/contagem').pop()!.corpo.filtros).toEqual({ cnpjs: ['11222333000181'] })
+
+    await botao(wrapper, 'Gerar lista').trigger('click')
+    await flushPromises()
+    expect(document.body.textContent).toContain('Lista com os 1 CNPJs informados')
+    expect(noBody('#gl-quantidade')).toBeNull()
+    noBody<HTMLFormElement>('#form-gerar-lista')!.dispatchEvent(new Event('submit'))
+    await flushPromises()
+    const criar = chamadas.find((c) => c.metodo === 'POST' && c.caminho === '/prospeccao/listas')!
+    expect(criar.corpo).toMatchObject({ nome: '1 CNPJ informado', origem: 'cnpjs', filtros: { cnpjs: ['11222333000181'] }, quantidade: 1 })
     wrapper.unmount()
   })
 
@@ -430,7 +833,8 @@ describe('tela Gerar listas', () => {
     responder = respostasPadrao(resumo())
     const wrapper = mount(ProspectingView, { global: { stubs } })
     await flushPromises()
-    await wrapper.findAll('button.bloco-head')[0].trigger('click')
+    // MEI e pessoa física ficam no bloco 4 (Preferências).
+    await wrapper.findAll('button.bloco-head')[1].trigger('click')
     expect(wrapper.text()).toContain('a LGPD se aplica ao contato')
     await wrapper.find('#ff-mei').setValue('sim')
     await flushPromises()

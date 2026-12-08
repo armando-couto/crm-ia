@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -34,19 +35,81 @@ const (
 )
 
 // Ordens da busca. "base" só aparece em respostas (ordem_aplicada), quando o
-// conjunto é grande demais para ordenar.
+// conjunto é grande demais para ordenar. "relevancia" aparece na tela como
+// "Melhores contatos".
 const (
 	OrdemRelevancia  = "relevancia"
 	OrdemRecentes    = "recentes"
 	OrdemAntigas     = "antigas"
 	OrdemCapitalDesc = "capital_desc"
+	OrdemCapitalAsc  = "capital_asc"
 	OrdemDividaDesc  = "divida_desc"
+	OrdemMunicipio   = "municipio" // nome do município, depois razão social
+	OrdemRazao       = "razao"     // razão social de A a Z
 	OrdemAleatoria   = "aleatoria"
 	OrdemBase        = "base"
 )
 
 // ProspOrdens são as ordens que o usuário pode pedir.
-var ProspOrdens = []string{OrdemRelevancia, OrdemRecentes, OrdemAntigas, OrdemCapitalDesc, OrdemDividaDesc, OrdemAleatoria}
+var ProspOrdens = []string{OrdemRelevancia, OrdemRecentes, OrdemAntigas, OrdemCapitalDesc, OrdemCapitalAsc,
+	OrdemDividaDesc, OrdemMunicipio, OrdemRazao, OrdemAleatoria}
+
+// Regimes tributários (filtros.regimes e Empresa.regime). Os três primeiros
+// vêm do arquivo do Simples; os quatro últimos, do conjunto "Regimes
+// Tributários" da Receita (ano mais recente declarado pela raiz do CNPJ).
+const (
+	RegimeSimples         = "simples"          // optante do Simples hoje
+	RegimeExcluidoSimples = "excluido_simples" // já foi optante e foi excluído
+	RegimeForaSimples     = "fora_simples"     // nunca optou
+	RegimeLucroReal       = "lucro_real"
+	RegimeLucroPresumido  = "lucro_presumido"
+	RegimeLucroArbitrado  = "lucro_arbitrado"
+	RegimeImuneIsenta     = "imune_isenta"
+)
+
+// ProspRegimes é a lista fechada de regimes, na ordem da tela.
+var ProspRegimes = []string{RegimeSimples, RegimeExcluidoSimples, RegimeForaSimples,
+	RegimeLucroReal, RegimeLucroPresumido, RegimeLucroArbitrado, RegimeImuneIsenta}
+
+// ProspRegimeValido diz se r é um dos regimes do contrato.
+func ProspRegimeValido(r string) bool { return slices.Contains(ProspRegimes, r) }
+
+// ProspRegimeRotulo é o nome do regime para pessoas (tela, CSV).
+func ProspRegimeRotulo(r string) string {
+	switch r {
+	case RegimeSimples:
+		return "Simples Nacional"
+	case RegimeExcluidoSimples:
+		return "Excluído do Simples"
+	case RegimeForaSimples:
+		return "Fora do Simples"
+	case RegimeLucroReal:
+		return "Lucro real"
+	case RegimeLucroPresumido:
+		return "Lucro presumido"
+	case RegimeLucroArbitrado:
+		return "Lucro arbitrado"
+	case RegimeImuneIsenta:
+		return "Imune ou isenta"
+	}
+	return r
+}
+
+// Tipos de e-mail do filtro email_tipo: pessoal = domínio de webmail
+// gratuito (gmail, hotmail, outlook…); corporativo = qualquer outro.
+const (
+	EmailTipoCorporativo = "corporativo"
+	EmailTipoPessoal     = "pessoal"
+)
+
+// Limites dos filtros novos.
+const (
+	RaioMinimoKm        = 1
+	RaioMaximoKm        = 300
+	MinLetrasSocioNome  = 3   // socio_nome e logradouro (sem contar espaços)
+	MaxLetrasTextoBusca = 150 // logradouro e socio_nome
+	MaxLetrasNumero     = 20
+)
 
 // ProspOrdemValida aceita vazio (vale relevância).
 func ProspOrdemValida(o string) bool { return o == "" || slices.Contains(ProspOrdens, o) }
@@ -80,16 +143,51 @@ type ProspFiltros struct {
 	CEPs                []string `json:"ceps,omitempty"`
 	Nome                string   `json:"nome,omitempty"`
 	CNPJs               []string `json:"cnpjs,omitempty"`
+	// Regimes: OU entre os valores de ProspRegimes.
+	Regimes []string `json:"regimes,omitempty"`
+	// Logradouro: trecho do endereço (tipo + logradouro), sem acento e sem
+	// caixa. Numero: igual ao número, só junto com o logradouro.
+	Logradouro string `json:"logradouro,omitempty"`
+	Numero     string `json:"numero,omitempty"`
+	// Raio: empresas cujo centro do município fica a até RaioKm do centro do
+	// município RaioMunicipio (código da Receita). Os dois andam juntos.
+	RaioKm        *float64 `json:"raio_km,omitempty"`
+	RaioMunicipio int      `json:"raio_municipio,omitempty"`
+	// Habitantes do município (IBGE, estimativa ou censo mais recente).
+	HabitantesMin *int `json:"habitantes_min,omitempty"`
+	HabitantesMax *int `json:"habitantes_max,omitempty"`
+	// ComFixo: ao menos um telefone fixo.
+	ComFixo bool `json:"com_fixo,omitempty"`
+	// EmailTipo: corporativo | pessoal (vazio não filtra).
+	EmailTipo string `json:"email_tipo,omitempty"`
+	// SocioNome: trecho do nome de um sócio (dado público; o app audita quem
+	// busca por ele).
+	SocioNome string `json:"socio_nome,omitempty"`
 }
 
 // MaxCNPJsFiltro é o teto de filtros.cnpjs (lista colada ou vinda de arquivo).
 const MaxCNPJsFiltro = 5000
 
 // TemObrigatorio diz se há ao menos um entre ufs, municipios, cnaes,
-// cnae_prefixos e cnpjs (sem isso a plataforma responde 422).
+// cnae_prefixos, cnpjs e o raio (cidade do centro): sem isso a plataforma
+// responde 422.
 func (f ProspFiltros) TemObrigatorio() bool {
-	return len(f.UFs) > 0 || len(f.Municipios) > 0 || len(f.CNAEs) > 0 || len(f.CNAEPrefixos) > 0 || len(f.CNPJs) > 0
+	return len(f.UFs) > 0 || len(f.Municipios) > 0 || len(f.CNAEs) > 0 || len(f.CNAEPrefixos) > 0 || len(f.CNPJs) > 0 || f.temRaio()
 }
+
+// temRaio diz se o raio veio completo (distância e cidade do centro).
+func (f ProspFiltros) temRaio() bool { return f.RaioKm != nil && f.RaioMunicipio > 0 }
+
+// letrasSemEspaco conta os caracteres que não são espaço (a regra das 3
+// letras da plataforma).
+func letrasSemEspaco(s string) int { return utf8.RuneCountInString(strings.ReplaceAll(s, " ", "")) }
+
+// UsaSocioNome diz se a busca procura empresas pelo nome de um sócio (o que
+// vai para a trilha de auditoria). Com cnpjs o filtro é ignorado.
+func (f ProspFiltros) UsaSocioNome() bool { return f.SocioNome != "" && len(f.CNPJs) == 0 }
+
+// espacosSimples apara e troca qualquer sequência de espaços por um só.
+func espacosSimples(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // Normalizar apara textos, põe UFs em maiúsculas e deixa os CNPJs na forma
 // normalizada, sem repetidos (a ordem de entrada é mantida).
@@ -101,6 +199,20 @@ func (f *ProspFiltros) Normalizar() {
 		f.CNAEPrefixos[i] = strings.TrimSpace(p)
 	}
 	f.Nome = strings.TrimSpace(f.Nome)
+	f.Logradouro = espacosSimples(f.Logradouro)
+	f.Numero = strings.TrimSpace(f.Numero)
+	f.SocioNome = espacosSimples(f.SocioNome)
+	f.EmailTipo = strings.ToLower(strings.TrimSpace(f.EmailTipo))
+	if len(f.Regimes) > 0 {
+		limpos := make([]string, 0, len(f.Regimes))
+		for _, r := range f.Regimes {
+			r = strings.ToLower(strings.TrimSpace(r))
+			if r != "" && !slices.Contains(limpos, r) {
+				limpos = append(limpos, r)
+			}
+		}
+		f.Regimes = limpos
+	}
 	if len(f.CNPJs) > 0 {
 		visto := make(map[string]bool, len(f.CNPJs))
 		limpos := make([]string, 0, len(f.CNPJs))
@@ -139,9 +251,10 @@ func (f ProspFiltros) Validar() error {
 	if f.Nome != "" && utf8.RuneCountInString(f.Nome) < 3 {
 		return fmt.Errorf("a busca por nome precisa de pelo menos 3 letras")
 	}
-	if (f.Nome != "" || len(f.Bairros) > 0 || len(f.CEPs) > 0) &&
-		len(f.Municipios) == 0 && len(f.CNAEs) == 0 && len(f.CNAEPrefixos) == 0 {
-		return fmt.Errorf("para filtrar por nome, bairro ou CEP, escolha também uma cidade ou um CNAE")
+	// Conferidos na ficha pela plataforma: exigem cidade, raio ou CNAE (422 lá).
+	if (f.Nome != "" || f.Logradouro != "" || f.SocioNome != "" || len(f.Bairros) > 0 || len(f.CEPs) > 0) &&
+		len(f.Municipios) == 0 && len(f.CNAEs) == 0 && len(f.CNAEPrefixos) == 0 && !f.temRaio() {
+		return fmt.Errorf("para filtrar por nome, sócio, rua, bairro ou CEP, escolha também uma cidade, um raio ou um CNAE")
 	}
 	for _, p := range f.CNAEPrefixos {
 		if len(p) < 2 || len(p) > 5 || strings.Trim(p, "0123456789") != "" {
@@ -151,6 +264,66 @@ func (f ProspFiltros) Validar() error {
 	for _, uf := range f.UFs {
 		if len(uf) != 2 {
 			return fmt.Errorf("UF inválida: %s", uf)
+		}
+	}
+	return f.validarNovos()
+}
+
+// validarNovos confere os filtros da pesquisa por filtros ampliada (regime,
+// endereço, raio, habitantes, tipo de e-mail, sócio) e as faixas numéricas.
+func (f ProspFiltros) validarNovos() error {
+	for _, r := range f.Regimes {
+		if !ProspRegimeValido(r) {
+			return fmt.Errorf("regime tributário inválido: %s", r)
+		}
+	}
+	if f.Numero != "" && f.Logradouro == "" {
+		return fmt.Errorf("para filtrar pelo número, informe também o logradouro")
+	}
+	if f.Logradouro != "" && letrasSemEspaco(f.Logradouro) < MinLetrasSocioNome {
+		return fmt.Errorf("a busca por rua precisa de pelo menos %d letras", MinLetrasSocioNome)
+	}
+	if utf8.RuneCountInString(f.Logradouro) > MaxLetrasTextoBusca {
+		return fmt.Errorf("o logradouro aceita até %d letras", MaxLetrasTextoBusca)
+	}
+	if utf8.RuneCountInString(f.Numero) > MaxLetrasNumero {
+		return fmt.Errorf("o número aceita até %d caracteres", MaxLetrasNumero)
+	}
+	if (f.RaioKm != nil) != (f.RaioMunicipio != 0) {
+		return fmt.Errorf("para buscar por raio, informe a cidade do centro e a distância em km")
+	}
+	if f.RaioKm != nil {
+		if r := *f.RaioKm; math.IsNaN(r) || r < RaioMinimoKm || r > RaioMaximoKm {
+			return fmt.Errorf("o raio deve ficar entre %d e %d km", RaioMinimoKm, RaioMaximoKm)
+		}
+		if f.RaioMunicipio < 0 {
+			return fmt.Errorf("cidade do centro do raio inválida: %d", f.RaioMunicipio)
+		}
+	}
+	if (f.HabitantesMin != nil && *f.HabitantesMin < 0) || (f.HabitantesMax != nil && *f.HabitantesMax < 0) {
+		return fmt.Errorf("o número de habitantes não pode ser negativo")
+	}
+	if f.HabitantesMin != nil && f.HabitantesMax != nil && *f.HabitantesMin > *f.HabitantesMax {
+		return fmt.Errorf("habitantes: o mínimo não pode passar do máximo")
+	}
+	if f.CapitalMin != nil && f.CapitalMax != nil && *f.CapitalMin > *f.CapitalMax {
+		return fmt.Errorf("capital social: o mínimo não pode passar do máximo")
+	}
+	if f.DividaMin != nil && f.DividaMax != nil && *f.DividaMin > *f.DividaMax {
+		return fmt.Errorf("dívida ativa: o mínimo não pode passar do máximo")
+	}
+	switch f.EmailTipo {
+	case "", EmailTipoCorporativo, EmailTipoPessoal:
+	default:
+		return fmt.Errorf("tipo de e-mail inválido: %s (use corporativo ou pessoal)", f.EmailTipo)
+	}
+	if f.SocioNome != "" {
+		n := utf8.RuneCountInString(f.SocioNome)
+		if letrasSemEspaco(f.SocioNome) < MinLetrasSocioNome {
+			return fmt.Errorf("a busca por sócio precisa de pelo menos %d letras", MinLetrasSocioNome)
+		}
+		if n > MaxLetrasTextoBusca {
+			return fmt.Errorf("o nome do sócio aceita até %d letras", MaxLetrasTextoBusca)
 		}
 	}
 	return nil
@@ -247,6 +420,9 @@ type ProspEmpresa struct {
 	Divida           *ProspDivida           `json:"divida"`
 	Qualidade        int                    `json:"qualidade"`
 	Referencia       string                 `json:"referencia"`
+	// Regime: um de ProspRegimes ou nulo (ficha gravada antes do campo, ou
+	// base sem a informação).
+	Regime *string `json:"regime"`
 }
 
 // ProspEmpresaPrevia é a linha da prévia gratuita: sem contato e sem sócios.
@@ -268,6 +444,33 @@ type ProspEmpresaPrevia struct {
 	TemDivida    bool                 `json:"tem_divida"`
 	SociosQtd    int                  `json:"socios_qtd"`
 	Qualidade    int                  `json:"qualidade"`
+	Regime       *string              `json:"regime"`
+}
+
+// ProspMunicipio é um item do catálogo de municípios. habitantes, lat e lon
+// (centro do município) podem vir nulos quando a base não os tem.
+type ProspMunicipio struct {
+	Codigo     int      `json:"codigo"`
+	Nome       string   `json:"nome"`
+	UF         string   `json:"uf"`
+	Empresas   int      `json:"empresas"`
+	Habitantes *int     `json:"habitantes"`
+	Lat        *float64 `json:"lat"`
+	Lon        *float64 `json:"lon"`
+}
+
+// ProspMunicipioProximo é o município cujo centro fica mais perto de um ponto
+// (GET /prospeccao/municipios/proximo, botão "usar meu local").
+type ProspMunicipioProximo struct {
+	Codigo      int     `json:"codigo"`
+	Nome        string  `json:"nome"`
+	UF          string  `json:"uf"`
+	DistanciaKm float64 `json:"distancia_km"`
+}
+
+// CoordenadaValida confere latitude (-90 a 90) e longitude (-180 a 180).
+func CoordenadaValida(lat, lon float64) bool {
+	return !math.IsNaN(lat) && !math.IsNaN(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180
 }
 
 // ProspContagem é o total da busca. total_modo: "exato" ou "teto" (a contagem

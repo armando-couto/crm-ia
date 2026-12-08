@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/armando-couto/crm-ia/dados/internal/geo"
 	"github.com/armando-couto/crm-ia/dados/internal/texto"
 )
 
@@ -71,7 +73,10 @@ type municipio struct {
 // catalogo é a parte pequena da base mantida em memória por versão:
 // catálogos e faixas de id.
 type catalogo struct {
-	base       Base
+	base Base
+	// estrutura do esquema (carga.EstruturaServico); abaixo de 2 os filtros
+	// e as ordens novos ficam indisponíveis até a reconstrução
+	estrutura  int
 	cnaes      []nivelCnae // subclasses da Receita seguidas da hierarquia do IBGE
 	cnaeDesc   map[int]string
 	subclasses []int // códigos de 7 dígitos, para expandir prefixos
@@ -146,8 +151,12 @@ func (s *Servico) carregarCatalogo(ctx context.Context) (*catalogo, error) {
 	e := s.esquema
 	c := &catalogo{cnaeDesc: map[int]string{}, munPorCod: map[int]*municipio{}, natDesc: map[int]string{}, faixaUF: map[string]faixa{}, faixaMun: map[int]faixa{}}
 	var atualizada time.Time
-	if err := s.pool.QueryRow(ctx, fmt.Sprintf(`SELECT versao, referencia_cnpj, referencia_pgfn, empresas, socios, devedores, atualizada_em, amostra, ufs FROM %s.meta LIMIT 1`, e)).
-		Scan(&c.base.Versao, &c.base.ReferenciaCNPJ, &c.base.ReferenciaPGFN, &c.base.Empresas, &c.base.Socios, &c.base.Devedores, &atualizada, &c.base.Amostra, &c.base.UFs); err != nil {
+	// referencia_regimes e estrutura não existem na meta de esquemas antigos
+	if err := s.pool.QueryRow(ctx, fmt.Sprintf(`SELECT versao, referencia_cnpj, referencia_pgfn, empresas, socios, devedores, atualizada_em, amostra, ufs,
+       coalesce(to_jsonb(m)->>'referencia_regimes', ''), coalesce((to_jsonb(m)->>'estrutura')::int, 1)
+FROM %s.meta m LIMIT 1`, e)).
+		Scan(&c.base.Versao, &c.base.ReferenciaCNPJ, &c.base.ReferenciaPGFN, &c.base.Empresas, &c.base.Socios, &c.base.Devedores, &atualizada, &c.base.Amostra, &c.base.UFs,
+			&c.base.ReferenciaRegimes, &c.estrutura); err != nil {
 		return nil, err
 	}
 	c.base.Pronta, c.base.AtualizadaEm = true, &atualizada
@@ -195,7 +204,19 @@ func (s *Servico) carregarCatalogo(ctx context.Context) (*catalogo, error) {
 		return nil, err
 	}
 	for i := range c.municipios {
-		c.munPorCod[c.municipios[i].Codigo] = &c.municipios[i]
+		m := &c.municipios[i]
+		c.munPorCod[m.Codigo] = m
+		// população e coordenadas vêm da referência embutida (internal/geo)
+		if g, ok := geo.Buscar(m.Codigo); ok {
+			if g.TemPop {
+				h := g.Habitantes
+				m.Habitantes = &h
+			}
+			if g.TemCoord {
+				lat, lon := g.Lat, g.Lon
+				m.Lat, m.Lon = &lat, &lon
+			}
+		}
 	}
 
 	linhas, err = s.pool.Query(ctx, fmt.Sprintf(`SELECT uf, id_min, id_max, n FROM %s.faixa_uf ORDER BY uf`, e))
@@ -350,6 +371,20 @@ func (s *Servico) CatalogoMunicipios(ctx context.Context, uf, q, codigos string,
 		}
 	}
 	return itens, nil
+}
+
+// MunicipioProximo devolve o município cuja sede fica mais perto do ponto
+// (botão "usar meu local"). Não depende da base carregada: a referência dos
+// municípios é embutida.
+func (s *Servico) MunicipioProximo(_ context.Context, lat, lon float64) (MunicipioProximo, error) {
+	if math.IsNaN(lat) || math.IsNaN(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180 {
+		return MunicipioProximo{}, invalido("lat e lon devem ser coordenadas válidas (graus decimais)")
+	}
+	m, d, ok := geo.Proximo(lat, lon)
+	if !ok {
+		return MunicipioProximo{}, ErrNaoEncontrado
+	}
+	return MunicipioProximo{Codigo: m.Codigo, Nome: m.Nome, UF: m.UF, DistanciaKm: math.Round(d*10) / 10}, nil
 }
 
 // CatalogoNaturezas lista as naturezas jurídicas.

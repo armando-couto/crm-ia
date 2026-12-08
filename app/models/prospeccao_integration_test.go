@@ -66,6 +66,11 @@ func novaListaDeTeste(t *testing.T, db *sql.DB, nome string, criadoPor *int64) (
 func itensDeTeste(n int) []models.ProspItem {
 	itens := make([]models.ProspItem, n)
 	for i := range itens {
+		var regime *string
+		if i == 1 {
+			r := models.RegimeLucroPresumido
+			regime = &r
+		}
 		itens[i] = models.ProspItem{
 			CNPJ: cnpjDeTeste(i + 1), RazaoSocial: fmt.Sprintf("EMPRESA %02d LTDA", i+1), NomeFantasia: fmt.Sprintf("Loja %02d", i+1),
 			UF: "ce", Municipio: "FORTALEZA", CnaeCodigo: 4721102, CnaeDescricao: "Padaria", Porte: models.PorteME,
@@ -73,7 +78,8 @@ func itensDeTeste(n int) []models.ProspItem {
 			TemCelular: i%2 == 0, TemEmail: i%3 == 0, PessoaFisica: i == 0,
 			TelefonePrincipal: map[bool]string{true: "85999990000", false: ""}[i%2 == 0],
 			Dados: &models.ProspEmpresa{CNPJ: cnpjDeTeste(i + 1), RazaoSocial: fmt.Sprintf("EMPRESA %02d LTDA", i+1),
-				Telefones: []models.ProspTelefone{{Numero: "85999990000", Tipo: models.TelefoneCelular, Origem: models.OrigemContatoReceita}}},
+				Telefones: []models.ProspTelefone{{Numero: "85999990000", Tipo: models.TelefoneCelular, Origem: models.OrigemContatoReceita}},
+				Regime:    regime},
 		}
 	}
 	return itens
@@ -179,6 +185,10 @@ func TestProspListaItensSelecaoEContadores(t *testing.T) {
 	}
 	if pagina[0].UF != "CE" || pagina[0].Dados != nil || len(pagina[0].NotaMotivos) != 1 {
 		t.Fatalf("item da listagem: %+v", pagina[0])
+	}
+	// O regime do retrato sai na listagem (nulo quando o retrato não traz).
+	if pagina[4].Regime == nil || *pagina[4].Regime != models.RegimeLucroPresumido || pagina[0].Regime != nil {
+		t.Fatalf("regime na listagem: %v / %v", pagina[4].Regime, pagina[0].Regime)
 	}
 	sim := true
 	f := models.ProspItemLista{ProspItemFiltro: models.ProspItemFiltro{ComCelular: &sim, NotaMin: 30}, Sort: "razao_social"}

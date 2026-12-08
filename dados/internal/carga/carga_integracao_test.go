@@ -181,7 +181,9 @@ func publicarMes(t *testing.T, f *fontes, ref string, estab0 string) {
 		"Qualificacoes": linhaCSV("49", "Sócio-Administrador") + linhaCSV("22", "Sócio"),
 		"Paises":        linhaCSV("105", "BRASIL"),
 		"Motivos":       linhaCSV("00", "SEM MOTIVO"),
-		"Simples":       linhaCSV("00000001", "S", "20150610", "00000000", "N", "00000000", "00000000") + linhaCSV("00000004", "S", "20150610", "00000000", "S", "20150610", "00000000"),
+		"Simples": linhaCSV("00000001", "S", "20150610", "00000000", "N", "00000000", "00000000") + linhaCSV("00000004", "S", "20150610", "00000000", "S", "20150610", "00000000") +
+			// já foram optantes: excluídos em 2025 e em 2020
+			linhaCSV("00000002", "N", "20100101", "20250301", "N", "00000000", "00000000") + linhaCSV("00000005", "N", "20100101", "20200101", "N", "00000000", "00000000"),
 		"Empresas0": linhaCSV("00000001", "PADARIA EXEMPLO LTDA", "2062", "49", "10000,00", "01", "") +
 			linhaCSV("00000002", "LANCHONETE EXEMPLO LTDA", "2062", "49", "50000,00", "03", "") +
 			linhaCSV("00000003", "EMPRESA BAIXADA LTDA", "2062", "49", "1000,00", "01", ""),

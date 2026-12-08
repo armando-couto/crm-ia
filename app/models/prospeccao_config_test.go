@@ -2,6 +2,8 @@ package models
 
 import (
 	"errors"
+	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -202,6 +204,94 @@ func TestProspFiltrosValidar(t *testing.T) {
 	}
 	if !ProspOrdemValida("") || !ProspOrdemValida(OrdemAleatoria) || ProspOrdemValida(OrdemBase) || ProspOrdemValida("x") {
 		t.Error("ProspOrdemValida aceita vazio e as ordens pedíveis; 'base' é só de resposta")
+	}
+	for _, o := range []string{OrdemCapitalAsc, OrdemMunicipio, OrdemRazao} {
+		if !ProspOrdemValida(o) {
+			t.Errorf("ordem %q deveria ser aceita", o)
+		}
+	}
+	if OrdemCapitalAsc != "capital_asc" || OrdemMunicipio != "municipio" || OrdemRazao != "razao" {
+		t.Error("nomes das ordens novas fora do contrato")
+	}
+}
+
+func TestProspFiltrosNovosValidar(t *testing.T) {
+	num := func(v float64) *float64 { return &v }
+	inteiro := func(v int) *int { return &v }
+	ok := map[string]ProspFiltros{
+		"regimes":               {UFs: []string{"CE"}, Regimes: []string{"simples", "excluido_simples", "fora_simples", "lucro_real", "lucro_presumido", "lucro_arbitrado", "imune_isenta"}},
+		"logradouro e número":   {Municipios: []int{1389}, Logradouro: "av beira mar", Numero: "100"},
+		"só logradouro":         {CNAEPrefixos: []string{"47"}, Logradouro: "beira"},
+		"logradouro com raio":   {RaioKm: num(10), RaioMunicipio: 1389, Logradouro: "beira"},
+		"nome com raio":         {RaioKm: num(10), RaioMunicipio: 1389, Nome: "padaria"},
+		"raio sem UF":           {RaioKm: num(50), RaioMunicipio: 1389},
+		"raio nos limites":      {CNAEs: []int{4721102}, RaioKm: num(300), RaioMunicipio: 1389},
+		"raio mínimo":           {UFs: []string{"CE"}, RaioKm: num(1), RaioMunicipio: 1389},
+		"habitantes":            {UFs: []string{"CE"}, HabitantesMin: inteiro(0), HabitantesMax: inteiro(100000)},
+		"habitantes iguais":     {UFs: []string{"CE"}, HabitantesMin: inteiro(5000), HabitantesMax: inteiro(5000)},
+		"só mínimo":             {UFs: []string{"CE"}, HabitantesMin: inteiro(5000)},
+		"fixo e e-mail pessoal": {UFs: []string{"CE"}, ComFixo: true, EmailTipo: "Pessoal"},
+		"e-mail corporativo":    {UFs: []string{"CE"}, EmailTipo: "corporativo"},
+		"sócio":                 {Municipios: []int{1389}, SocioNome: "  ana  "},
+		"capital em faixa":      {UFs: []string{"CE"}, CapitalMin: num(10), CapitalMax: num(10)},
+		"cnpjs ignoram o resto": {CNPJs: []string{"11222333000181"}, SocioNome: "a", Numero: "1"},
+	}
+	for nome, f := range ok {
+		f.Normalizar()
+		if err := f.Validar(); err != nil {
+			t.Errorf("%s: deveria ser válido: %v", nome, err)
+		}
+	}
+
+	ruins := map[string]ProspFiltros{
+		"regime desconhecido":       {UFs: []string{"CE"}, Regimes: []string{"mei"}},
+		"número sem logradouro":     {UFs: []string{"CE"}, Numero: "100"},
+		"logradouro longo":          {Municipios: []int{1389}, Logradouro: strings.Repeat("a", MaxLetrasTextoBusca+1)},
+		"número longo":              {Municipios: []int{1389}, Logradouro: "rua", Numero: strings.Repeat("1", MaxLetrasNumero+1)},
+		"logradouro curto":          {Municipios: []int{1389}, Logradouro: " r  a "},
+		"logradouro só com UF":      {UFs: []string{"CE"}, Logradouro: "beira mar"},
+		"sócio só com UF":           {UFs: []string{"CE"}, SocioNome: "maria"},
+		"raio sem cidade":           {UFs: []string{"CE"}, RaioKm: num(50)},
+		"cidade sem raio":           {UFs: []string{"CE"}, RaioMunicipio: 1389},
+		"raio zero":                 {UFs: []string{"CE"}, RaioKm: num(0), RaioMunicipio: 1389},
+		"raio grande":               {UFs: []string{"CE"}, RaioKm: num(300.5), RaioMunicipio: 1389},
+		"raio NaN":                  {UFs: []string{"CE"}, RaioKm: num(math.NaN()), RaioMunicipio: 1389},
+		"cidade do raio negativa":   {UFs: []string{"CE"}, RaioKm: num(10), RaioMunicipio: -1},
+		"só raio sem cidade":        {RaioKm: num(10)},
+		"habitantes invertidos":     {UFs: []string{"CE"}, HabitantesMin: inteiro(10), HabitantesMax: inteiro(9)},
+		"habitantes negativos":      {UFs: []string{"CE"}, HabitantesMin: inteiro(-1)},
+		"capital invertido":         {UFs: []string{"CE"}, CapitalMin: num(10), CapitalMax: num(9)},
+		"dívida invertida":          {UFs: []string{"CE"}, DividaMin: num(10), DividaMax: num(9)},
+		"tipo de e-mail":            {UFs: []string{"CE"}, EmailTipo: "gratuito"},
+		"sócio curto":               {Municipios: []int{1389}, SocioNome: " ab "},
+		"sócio com espaço curto":    {Municipios: []int{1389}, SocioNome: "a b"},
+		"sócio longo":               {Municipios: []int{1389}, SocioNome: strings.Repeat("a", MaxLetrasTextoBusca+1)},
+		"regime com caixa estranha": {UFs: []string{"CE"}, Regimes: []string{"lucro real"}},
+	}
+	for nome, f := range ruins {
+		f.Normalizar()
+		if err := f.Validar(); err == nil {
+			t.Errorf("%s: esperava erro", nome)
+		}
+	}
+
+	f := ProspFiltros{UFs: []string{"CE"}, Regimes: []string{" Simples ", "simples", "", "LUCRO_REAL"}, Logradouro: "  av   beira  mar ",
+		Numero: " 100 ", SocioNome: " maria   da silva ", EmailTipo: " CORPORATIVO "}
+	f.Normalizar()
+	if len(f.Regimes) != 2 || f.Regimes[0] != "simples" || f.Regimes[1] != "lucro_real" || f.Logradouro != "av beira mar" ||
+		f.Numero != "100" || f.SocioNome != "maria da silva" || f.EmailTipo != "corporativo" {
+		t.Fatalf("Normalizar dos filtros novos: %+v", f)
+	}
+	if !f.UsaSocioNome() || (ProspFiltros{SocioNome: "ana", CNPJs: []string{"11222333000181"}}).UsaSocioNome() {
+		t.Error("UsaSocioNome: só com socio_nome e sem cnpjs")
+	}
+	for _, r := range ProspRegimes {
+		if ProspRegimeRotulo(r) == r || ProspRegimeRotulo(r) == "" {
+			t.Errorf("regime %s sem rótulo", r)
+		}
+	}
+	if !CoordenadaValida(-3.73, -38.52) || CoordenadaValida(-91, 0) || CoordenadaValida(0, 181) || CoordenadaValida(math.NaN(), 0) {
+		t.Error("CoordenadaValida fora das faixas de latitude e longitude")
 	}
 }
 

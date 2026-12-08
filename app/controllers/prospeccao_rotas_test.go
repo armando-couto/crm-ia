@@ -19,6 +19,7 @@ import (
 var rotasDeProspeccao = []struct{ metodo, caminho, perm string }{
 	{"GET", "/prospeccao", models.PermProspectingView},
 	{"GET", "/prospeccao/catalogos/{nome:string}", models.PermProspectingView},
+	{"GET", "/prospeccao/municipios/proximo", models.PermProspectingView},
 	{"POST", "/prospeccao/contagem", models.PermProspectingView},
 	{"POST", "/prospeccao/previa", models.PermProspectingView},
 	{"GET", "/prospeccao/segmentos", models.PermProspectingView},

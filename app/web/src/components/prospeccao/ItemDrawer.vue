@@ -10,9 +10,11 @@ import {
   origemContatoLabels,
   papelPessoaLabels,
   porteLabels,
+  regimeEmpresaLabels,
   tipoDividaLabels,
   tipoSocioLabels,
   tipoTelefoneLabels,
+  type Empresa,
   type Item,
   type Telefone
 } from '../../types-prospeccao'
@@ -27,6 +29,12 @@ import { formatarCnae } from './filtros'
  */
 const props = defineProps<{ itemId: number | null }>()
 const emit = defineEmits<{ close: [] }>()
+
+/** Regime tributário da ficha; sem `regime` (retrato antigo) cai na situação do Simples. */
+function regimeDe(d: Empresa): string {
+  const base = d.regime ? (regimeEmpresaLabels[d.regime] ?? d.regime) : d.simples ? 'Simples Nacional' : 'Fora do Simples'
+  return d.mei ? `MEI · ${base}` : base
+}
 
 const item = ref<Item | null>(null)
 const carregando = ref(false)
@@ -250,7 +258,7 @@ const titulo = computed(() => item.value?.nome_fantasia || item.value?.razao_soc
           <dt>Abertura</dt>
           <dd>{{ formatDate(dados.abertura) }} · {{ dados.matriz ? 'matriz' : 'filial' }}</dd>
           <dt>Regime</dt>
-          <dd>{{ dados.mei ? 'MEI' : dados.simples ? 'Simples Nacional' : 'Fora do Simples' }}</dd>
+          <dd>{{ regimeDe(dados) }}</dd>
           <dt>Endereço</dt>
           <dd>{{ endereco }}</dd>
         </dl>

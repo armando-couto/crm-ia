@@ -12,6 +12,7 @@ import {
   estadoItemTons,
   jobAtivo,
   origemListaLabels,
+  regimeEmpresaLabels,
   statusListaLabels,
   type Afetados,
   type EstadoItem,
@@ -620,6 +621,7 @@ void carregarPlataforma()
                 <span v-if="i.contato_compartilhado" class="badge amber" title="O único contato é compartilhado ou de contabilidade">contador</span>
                 <span v-if="i.tem_divida" class="badge amber">dívida</span>
                 <span v-if="i.pessoa_fisica" class="badge amber" title="MEI ou empresário individual: pessoa física">PF</span>
+                <span v-if="i.regime" class="badge gray" title="Regime tributário">{{ regimeEmpresaLabels[i.regime] ?? i.regime }}</span>
               </td>
               <td>
                 <span class="badge" :class="estadoItemTons[i.estado]" :title="i.erro || undefined">{{ estadoItemLabels[i.estado] }}</span>

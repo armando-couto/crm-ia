@@ -218,14 +218,23 @@ func TestSociosDescartaMenoresEMantemMascara(t *testing.T) {
 	}
 }
 
-func TestSimplesSoOptantes(t *testing.T) {
+func TestSimplesOptantesEExcluidos(t *testing.T) {
 	b := &bancoFalso{}
 	if _, err := carregarFixture(t, b, LeiauteSimples, "Simples.csv", nil); err != nil {
 		t.Fatal(err)
 	}
 	s := porChave(b.linhas["simples"], "cnpj_basico")
-	if len(s) != 2 || s["00000001"]["simples"] != "S" || s["00000001"]["mei"] != "N" || s["00000002"]["mei"] != "S" {
+	if len(s) != 3 || s["00000001"]["simples"] != "S" || s["00000001"]["mei"] != "N" || s["00000002"]["mei"] != "S" ||
+		s["00000001"]["opcao"] != "2010-03-15" || s["00000001"]["exclusao"] != nil {
 		t.Fatalf("simples = %v", s)
+	}
+	// já foi optante e foi excluído: entra, com as datas, para o regime "excluido_simples"
+	if e := s["12ABC345"]; e["simples"] != "N" || e["opcao"] != "2000-01-01" || e["exclusao"] != "2010-01-01" {
+		t.Fatalf("excluído = %v", e)
+	}
+	// nunca optou (ou opção sem exclusão registrada e sem MEI): fica fora
+	if LeiauteSimples.Linha([]string{"00000009", "N", "00000000", "00000000", "N", "00000000", "00000000"}, &Estatisticas{}, nil) != nil {
+		t.Fatal("quem nunca optou não entra")
 	}
 }
 

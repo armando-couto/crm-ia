@@ -5,6 +5,7 @@ package texto
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 
@@ -407,6 +408,28 @@ var provedoresGratuitos = map[string]bool{
 	"globo.com": true, "globomail.com": true, "r7.com": true, "oi.com.br": true, "zipmail.com.br": true,
 	"aol.com": true, "protonmail.com": true, "proton.me": true, "rocketmail.com": true, "superig.com.br": true,
 	"pop.com.br": true, "brturbo.com.br": true, "gmail.com.br": true, "mail.com": true, "gmx.com": true,
+	"globo.com.br": true, "live.co.uk": true, "yahoo.com.ar": true, "hotmail.es": true, "outlook.es": true,
+	"icloud.com.br": true, "uol.com": true, "terra.com": true, "ibest.com.br": true, "click21.com.br": true,
+	// provedor fictício da base de amostra (o domínio .invalid nunca existe)
+	"webmail.exemplo.invalid": true,
+}
+
+// EmailPessoal diz se o domínio do endereço é de provedor gratuito (Gmail,
+// Hotmail, Outlook, Yahoo, BOL, UOL, Terra, Live, iCloud, IG, Globo...): é o
+// "pessoal" do filtro email_tipo; o resto é "corporativo".
+func EmailPessoal(email string) bool {
+	i := strings.LastIndexByte(email, '@')
+	return i >= 0 && provedoresGratuitos[strings.ToLower(email[i+1:])]
+}
+
+// ProvedoresGratuitos devolve os domínios de provedor gratuito, em ordem.
+func ProvedoresGratuitos() []string {
+	lista := make([]string, 0, len(provedoresGratuitos))
+	for d := range provedoresGratuitos {
+		lista = append(lista, d)
+	}
+	sort.Strings(lista)
+	return lista
 }
 
 // TipoEmail classifica o endereço pelo texto: contabilidade (contab,
@@ -421,7 +444,7 @@ func TipoEmail(email string) string {
 			return EmailContabilidade
 		}
 	}
-	if i := strings.LastIndexByte(email, '@'); i >= 0 && provedoresGratuitos[email[i+1:]] {
+	if EmailPessoal(email) {
 		return EmailGratuito
 	}
 	return EmailCorporativo

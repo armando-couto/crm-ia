@@ -19,12 +19,13 @@ const (
 	AuditImport      = "importar"
 	AuditBulk        = "acao_em_massa"
 	AuditPermissions = "permissoes"
+	AuditConsulta    = "consultar" // busca sensível (ex.: empresas pelo nome de um sócio)
 )
 
 // AuditActions alimenta o filtro da tela de auditoria.
 var AuditActions = []string{
 	AuditLogin, AuditLoginFail, AuditCreate, AuditUpdate, AuditDelete,
-	AuditExport, AuditImport, AuditBulk, AuditPermissions,
+	AuditExport, AuditImport, AuditBulk, AuditPermissions, AuditConsulta,
 }
 
 type AuditEntry struct {

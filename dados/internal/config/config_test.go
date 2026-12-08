@@ -7,7 +7,7 @@ import (
 
 func preparar(t *testing.T) {
 	t.Helper()
-	for _, n := range []string{"APP_ENV", "PORT", "DADOS_CNPJ_URL", "DADOS_PGFN_URL", "DADOS_DIR_TRABALHO", "DADOS_CARGA_AUTOMATICA", "DADOS_AMOSTRA", "DADOS_UFS", "DADOS_CONEXOES", "DADOS_DISCO_MINIMO_GB"} {
+	for _, n := range []string{"APP_ENV", "PORT", "DADOS_CNPJ_URL", "DADOS_PGFN_URL", "DADOS_DIR_TRABALHO", "DADOS_CARGA_AUTOMATICA", "DADOS_AMOSTRA", "DADOS_UFS", "DADOS_CONEXOES", "DADOS_DISCO_MINIMO_GB", "DADOS_REGIMES_URL"} {
 		t.Setenv(n, "")
 	}
 	t.Setenv("DATABASE_URL", "postgres://u:s@localhost/b")
@@ -25,6 +25,22 @@ func TestPadroes(t *testing.T) {
 	}
 	if c.CNPJURL != CNPJURLPadrao || c.PGFNURL != PGFNURLPadrao || len(c.UFs) != 0 {
 		t.Fatalf("fontes inesperadas: %+v", c)
+	}
+	if c.RegimesURL != RegimesURLPadrao || c.RegimesURLFixa {
+		t.Fatalf("regimes: %q fixa=%v", c.RegimesURL, c.RegimesURLFixa)
+	}
+}
+
+func TestEnderecoDosRegimes(t *testing.T) {
+	preparar(t)
+	t.Setenv("DADOS_REGIMES_URL", "https://exemplo.invalid/dav/regimes")
+	c, err := Carregar()
+	if err != nil || c.RegimesURL != "https://exemplo.invalid/dav/regimes/" || !c.RegimesURLFixa {
+		t.Fatalf("endereço fixo: %q %v %v", c.RegimesURL, c.RegimesURLFixa, err)
+	}
+	t.Setenv("DADOS_REGIMES_URL", "Desligado")
+	if c, _ := Carregar(); c.RegimesURL != "" || !c.RegimesURLFixa {
+		t.Fatalf("fonte desligada: %q", c.RegimesURL)
 	}
 }
 

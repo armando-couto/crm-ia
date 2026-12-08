@@ -302,6 +302,7 @@ func Register(app *iris.Application) {
 	// prospecting.view, escrita com prospecting.manage.
 	auth.Get("/prospeccao", can(models.PermProspectingView), controllers.ProspeccaoResumo)
 	auth.Get("/prospeccao/catalogos/{nome:string}", can(models.PermProspectingView), controllers.ProspeccaoCatalogo)
+	auth.Get("/prospeccao/municipios/proximo", can(models.PermProspectingView), controllers.ProspeccaoMunicipioProximo)
 	auth.Post("/prospeccao/contagem", can(models.PermProspectingView), controllers.ProspeccaoContagem)
 	auth.Post("/prospeccao/previa", can(models.PermProspectingView), controllers.ProspeccaoPrevia)
 

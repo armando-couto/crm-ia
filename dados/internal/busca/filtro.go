@@ -2,12 +2,15 @@ package busca
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/armando-couto/crm-ia/dados/internal/carga"
+	"github.com/armando-couto/crm-ia/dados/internal/geo"
 	"github.com/armando-couto/crm-ia/dados/internal/texto"
 )
 
@@ -52,7 +55,85 @@ var (
 	reUF        = regexp.MustCompile(`^[A-Z]{2}$`)
 	reDataISO   = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 	codigoPorte = map[string]int16{"me": 1, "epp": 3, "demais": 5, "nao_informado": 0}
+	// códigos do regime na tabela de busca (carga.NomesRegime)
+	codigoRegime = func() map[string]int16 {
+		m := map[string]int16{}
+		for cod, nome := range carga.NomesRegime {
+			m[nome] = cod
+		}
+		return m
+	}()
 )
+
+// NomeRegime converte o código gravado na busca no valor do contrato; nil
+// quando não há (esquema anterior aos regimes).
+func NomeRegime(codigo *int16) *string {
+	if codigo == nil {
+		return nil
+	}
+	if n, ok := carga.NomesRegime[*codigo]; ok {
+		return &n
+	}
+	return nil
+}
+
+// semAcentoSQL é o equivalente em SQL de texto.SemAcento para os textos da
+// Receita (ISO-8859-1: os acentos possíveis são os da tabela abaixo). A
+// translate vem antes do upper para não depender do locale do banco.
+func semAcentoSQL(expr string) string {
+	return "upper(translate(" + expr + ", 'ÀÁÂÃÄÅàáâãäåÇçÈÉÊËèéêëÌÍÎÏìíîïÑñÒÓÔÕÖòóôõöÙÚÛÜùúûüÝýÿ', 'AAAAAAaaaaaaCcEEEEeeeeIIIIiiiiNnOOOOOoooooUUUUuuuuYyy'))"
+}
+
+// contem devolve o padrão LIKE "contém" do termo já sem acento, com escape.
+func contem(termo string) string {
+	return "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(termo) + "%"
+}
+
+// abreviaturasLogradouro são as formas curtas do tipo de logradouro que se
+// digitam ("Av. Santos Dumont"); a Receita grava o tipo por extenso.
+var abreviaturasLogradouro = map[string]string{
+	"AV": "AVENIDA", "AVN": "AVENIDA", "R": "RUA", "TV": "TRAVESSA", "TRAV": "TRAVESSA",
+	"AL": "ALAMEDA", "ROD": "RODOVIA", "EST": "ESTRADA", "ESTR": "ESTRADA",
+	"PC": "PRACA", "PCA": "PRACA", "PRC": "PRACA", "LGO": "LARGO",
+}
+
+// expandeTipoLogradouro troca a abreviatura do tipo no começo do termo (já
+// sem acento) pela palavra da Receita: "AV. SAO JOAO" vira "AVENIDA SAO
+// JOAO". Só quando a abreviatura vem seguida de ponto ou espaço.
+func expandeTipoLogradouro(termo string) string {
+	i := strings.IndexAny(termo, " .")
+	if i <= 0 {
+		return termo
+	}
+	extenso, ok := abreviaturasLogradouro[termo[:i]]
+	if !ok {
+		return termo
+	}
+	if resto := strings.TrimLeft(termo[i:], " ."); resto != "" {
+		return extenso + " " + resto
+	}
+	return extenso
+}
+
+// letras conta os caracteres que não são espaço.
+func letras(v string) int {
+	n := 0
+	for _, r := range v {
+		if r != ' ' {
+			n++
+		}
+	}
+	return n
+}
+
+// conjunto transforma uma lista de códigos em conjunto.
+func conjunto(codigos []int) map[int]bool {
+	m := make(map[int]bool, len(codigos))
+	for _, c := range codigos {
+		m[c] = true
+	}
+	return m
+}
 
 // NomePorte converte o código da Receita (01, 03, 05, 00) no valor do
 // contrato.
@@ -135,8 +216,19 @@ func (c *catalogo) planejar(f Filtros) (*plano, error) {
 		return p, nil
 	}
 
-	if len(f.UFs) == 0 && len(f.Municipios) == 0 && len(f.Cnaes) == 0 && len(f.CnaePrefixos) == 0 {
-		return nil, invalido("informe ao menos um filtro entre ufs, municipios, cnaes, cnae_prefixos e cnpjs")
+	temRaio := f.RaioKm != nil || f.RaioMunicipio != 0
+	if len(f.UFs) == 0 && len(f.Municipios) == 0 && len(f.Cnaes) == 0 && len(f.CnaePrefixos) == 0 && !temRaio {
+		return nil, invalido("informe ao menos um filtro entre ufs, municipios, raio, cnaes, cnae_prefixos e cnpjs")
+	}
+	// esquema construído antes dos filtros novos: recusa até a reconstrução
+	if c.estrutura < carga.EstruturaServico {
+		for nome, usado := range map[string]bool{"regimes": len(f.Regimes) > 0, "logradouro": f.Logradouro != "" || f.Numero != "",
+			"raio": temRaio, "habitantes": f.HabitantesMin != nil || f.HabitantesMax != nil, "com_fixo": f.ComFixo,
+			"email_tipo": f.EmailTipo != "", "socio_nome": f.SocioNome != ""} {
+			if usado {
+				return nil, invalido("o filtro " + nome + " fica disponível depois da próxima atualização da base")
+			}
+		}
 	}
 	if len(f.UFs) > 30 || len(f.Municipios) > 1000 || len(f.Cnaes) > 1500 || len(f.CnaePrefixos) > 100 || len(f.Naturezas) > 200 || len(f.Bairros) > 200 || len(f.CEPs) > 500 {
 		return nil, invalido("lista de filtro grande demais")
@@ -156,6 +248,32 @@ func (c *catalogo) planejar(f Filtros) (*plano, error) {
 			return nil, invalido(fmt.Sprintf("município inválido: %d (use o código da Receita)", m))
 		}
 		p.municipios = append(p.municipios, int16(m))
+	}
+	// raio e habitantes viram uma lista de municípios (pela referência
+	// embutida), que se cruza com os municípios informados
+	restricao, err := restricaoDeLugar(f, temRaio)
+	if err != nil {
+		return nil, err
+	}
+	if restricao != nil {
+		if len(f.Municipios) > 0 {
+			var dentro []int16
+			for _, m := range p.municipios {
+				if restricao[int(m)] {
+					dentro = append(dentro, m)
+				}
+			}
+			p.municipios = dentro
+		} else {
+			p.municipios = p.municipios[:0]
+			for m := range restricao {
+				p.municipios = append(p.municipios, int16(m))
+			}
+			sort.Slice(p.municipios, func(i, j int) bool { return p.municipios[i] < p.municipios[j] })
+		}
+		if len(p.municipios) == 0 {
+			p.vazio = true
+		}
 	}
 	if len(p.municipios) > 0 {
 		// a UF vai sempre junto do município (é a primeira coluna do índice);
@@ -269,6 +387,9 @@ func (c *catalogo) planejar(f Filtros) (*plano, error) {
 	if f.ComEmail {
 		p.sinais = append(p.sinais, sinal{"tem_email", true})
 	}
+	if f.ComFixo {
+		p.sinais = append(p.sinais, sinal{"tem_fixo", true})
+	}
 	if filtra, v, err := tri("divida", f.Divida, "com", "sem"); err != nil {
 		return nil, err
 	} else if filtra {
@@ -325,22 +446,74 @@ func (c *catalogo) planejar(f Filtros) (*plano, error) {
 	if f.OcultarContador {
 		p.extras = append(p.extras, func(*sqlb) string { return "NOT b.contador" })
 	}
+	for _, faixa := range [][2]*float64{{f.CapitalMin, f.CapitalMax}, {f.DividaMin, f.DividaMax}} {
+		if faixa[0] != nil && faixa[1] != nil && *faixa[0] > *faixa[1] {
+			return nil, invalido("faixa inválida: o mínimo passa do máximo")
+		}
+	}
+	if len(f.Regimes) > 0 {
+		vistos := map[int16]bool{}
+		var codigos []int16
+		for _, v := range f.Regimes {
+			cod, ok := codigoRegime[strings.ToLower(strings.TrimSpace(v))]
+			if !ok {
+				return nil, invalido(fmt.Sprintf("regime inválido: %q", v))
+			}
+			if !vistos[cod] {
+				vistos[cod] = true
+				codigos = append(codigos, cod)
+			}
+		}
+		if len(codigos) > 0 {
+			sort.Slice(codigos, func(i, j int) bool { return codigos[i] < codigos[j] })
+			p.extras = append(p.extras, func(b *sqlb) string { return "b.regime = ANY(" + b.p(codigos) + ")" })
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(f.EmailTipo)) {
+	case "", "todos":
+	case EmailCorporativo:
+		p.extras = append(p.extras, func(*sqlb) string { return "b.tem_email AND NOT b.email_pessoal" })
+	case EmailPessoal:
+		p.extras = append(p.extras, func(*sqlb) string { return "b.email_pessoal" })
+	default:
+		return nil, invalido(fmt.Sprintf("valor inválido em email_tipo: %q (corporativo ou pessoal)", f.EmailTipo))
+	}
 
 	// nome, bairros e ceps não têm índice próprio: são conferidos na ficha
 	// sobre o resultado dos demais, por isso exigem município ou CNAE
 	var naFicha []func(b *sqlb) string
 	if nome := texto.SemAcento(f.Nome); nome != "" {
-		letras := 0
-		for _, r := range nome {
-			if r != ' ' {
-				letras++
-			}
-		}
-		if letras < 3 {
+		if letras(nome) < 3 {
 			return nil, invalido("nome precisa de ao menos 3 letras")
 		}
-		padrao := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(nome) + "%"
+		padrao := contem(nome)
 		naFicha = append(naFicha, func(b *sqlb) string { return "f.nome_busca LIKE " + b.p(padrao) })
+	}
+	logradouro, numero := texto.SemAcento(f.Logradouro), strings.ToUpper(texto.Limpa(f.Numero))
+	if numero != "" && logradouro == "" {
+		return nil, invalido("numero só vale junto com logradouro")
+	}
+	if logradouro != "" {
+		if letras(logradouro) < 3 {
+			return nil, invalido("logradouro precisa de ao menos 3 letras")
+		}
+		padrao := contem(expandeTipoLogradouro(logradouro))
+		naFicha = append(naFicha, func(b *sqlb) string {
+			return semAcentoSQL("concat_ws(' ', f.tipo_logradouro, f.logradouro)") + " LIKE " + b.p(padrao)
+		})
+		if numero != "" {
+			naFicha = append(naFicha, func(b *sqlb) string { return "upper(btrim(f.numero)) = " + b.p(numero) })
+		}
+	}
+	if f.SocioNome != "" {
+		socio := texto.SemAcento(f.SocioNome)
+		if letras(socio) < 3 {
+			return nil, invalido("socio_nome precisa de ao menos 3 letras")
+		}
+		padrao := contem(socio)
+		naFicha = append(naFicha, func(b *sqlb) string {
+			return "EXISTS (SELECT 1 FROM {E}.socio s WHERE s.cnpj_basico = f.cnpj_basico AND " + semAcentoSQL("s.nome") + " LIKE " + b.p(padrao) + ")"
+		})
 	}
 	if len(f.Bairros) > 0 {
 		var bairros []string
@@ -379,7 +552,7 @@ func (c *catalogo) planejar(f Filtros) (*plano, error) {
 	}
 	if len(naFicha) > 0 {
 		if len(p.municipios) == 0 && !p.filtraCnae && !p.vazio {
-			return nil, invalido("nome, bairros e ceps exigem municipios, cnaes ou cnae_prefixos no mesmo filtro")
+			return nil, invalido("nome, logradouro, socio_nome, bairros e ceps exigem municipios, raio, cnaes ou cnae_prefixos no mesmo filtro")
 		}
 		p.extras = append(p.extras, func(b *sqlb) string {
 			partes := make([]string, 0, len(naFicha))
@@ -390,6 +563,48 @@ func (c *catalogo) planejar(f Filtros) (*plano, error) {
 		})
 	}
 	return p, nil
+}
+
+// restricaoDeLugar traduz raio e habitantes em conjunto de municípios; nil
+// quando nenhum dos dois foi pedido.
+func restricaoDeLugar(f Filtros, temRaio bool) (map[int]bool, error) {
+	var restricao map[int]bool
+	if temRaio {
+		if f.RaioKm == nil || f.RaioMunicipio == 0 {
+			return nil, invalido("raio_km e raio_municipio vão juntos")
+		}
+		km := *f.RaioKm
+		if math.IsNaN(km) || km < RaioMinimoKm || km > RaioMaximoKm {
+			return nil, invalido(fmt.Sprintf("raio_km deve ficar entre %d e %d", RaioMinimoKm, RaioMaximoKm))
+		}
+		if f.RaioMunicipio < 1 || f.RaioMunicipio > 9999 {
+			return nil, invalido(fmt.Sprintf("raio_municipio inválido: %d (use o código da Receita)", f.RaioMunicipio))
+		}
+		codigos, ok := geo.NoRaio(f.RaioMunicipio, km)
+		if !ok {
+			return nil, invalido(fmt.Sprintf("raio_municipio sem coordenadas conhecidas: %d", f.RaioMunicipio))
+		}
+		restricao = conjunto(codigos)
+	}
+	if f.HabitantesMin != nil || f.HabitantesMax != nil {
+		if (f.HabitantesMin != nil && *f.HabitantesMin < 0) || (f.HabitantesMax != nil && *f.HabitantesMax < 0) {
+			return nil, invalido("habitantes_min e habitantes_max não podem ser negativos")
+		}
+		if f.HabitantesMin != nil && f.HabitantesMax != nil && *f.HabitantesMin > *f.HabitantesMax {
+			return nil, invalido("faixa inválida: habitantes_min passa de habitantes_max")
+		}
+		porPopulacao := conjunto(geo.ComHabitantes(f.HabitantesMin, f.HabitantesMax))
+		if restricao == nil {
+			restricao = porPopulacao
+		} else {
+			for m := range restricao {
+				if !porPopulacao[m] {
+					delete(restricao, m)
+				}
+			}
+		}
+	}
+	return restricao, nil
 }
 
 // Alvos de uma condição: cada tabela conhece um subconjunto das colunas.

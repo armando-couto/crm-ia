@@ -1,6 +1,7 @@
 package models_test
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -129,7 +130,9 @@ func TestLoadFunilEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	funil, err := models.LoadFunil(db, models.FunilFilter{PipelineID: pipe.ID, Periodo: "mes", Modo: models.FunilModoFluxo})
+	// "Últimos 30 dias" e não "mes": o estagnado entrou na 2ª etapa há 10 dias,
+	// o que cai no mês anterior quando o teste roda nos primeiros dias do mês.
+	funil, err := models.LoadFunil(db, models.FunilFilter{PipelineID: pipe.ID, Periodo: "30", Modo: models.FunilModoFluxo})
 	if err != nil {
 		t.Fatalf("LoadFunil: %v", err)
 	}
@@ -137,7 +140,7 @@ func TestLoadFunilEndToEnd(t *testing.T) {
 	if funil.Pipeline.ID != pipe.ID || len(funil.Pipeline.Stages) != len(pipe.Stages) {
 		t.Fatalf("pipeline: %+v", funil.Pipeline)
 	}
-	if funil.Periodo.Rotulo != "Este mês" || funil.Periodo.Modo != "fluxo" {
+	if funil.Periodo.Rotulo != "Últimos 30 dias" || funil.Periodo.Modo != "fluxo" {
 		t.Fatalf("período: %+v", funil.Periodo)
 	}
 	r := funil.Resumo
@@ -145,7 +148,10 @@ func TestLoadFunilEndToEnd(t *testing.T) {
 		t.Fatalf("resumo: %+v", r)
 	}
 	// Em risco: o estagnado (prazo + adiado) e o antigo (60 dias parado, sem atividade).
-	if r.Meta != 31000 || r.Gap != 30200 || r.EmRisco != 2 || r.ValorEmRisco != 3500 {
+	hoje := time.Now()
+	diasMes := time.Date(hoje.Year(), hoje.Month()+1, 0, 0, 0, 0, 0, hoje.Location()).Day()
+	metaPeriodo := 31000 / float64(diasMes) * 30
+	if math.Abs(r.Meta-metaPeriodo) > 0.01 || math.Abs(r.Gap-(metaPeriodo-800)) > 0.01 || r.EmRisco != 2 || r.ValorEmRisco != 3500 {
 		t.Fatalf("meta/risco: %+v", r)
 	}
 
@@ -209,7 +215,7 @@ func TestLoadFunilEndToEnd(t *testing.T) {
 		}
 	}
 
-	if len(funil.PorDono) != 2 || funil.PorDono[0].Nome != "ana.funil" || funil.PorDono[0].Meta != 31000 || funil.PorDono[0].Ganhos != 1 {
+	if len(funil.PorDono) != 2 || funil.PorDono[0].Nome != "ana.funil" || math.Abs(funil.PorDono[0].Meta-metaPeriodo) > 0.01 || funil.PorDono[0].Ganhos != 1 {
 		t.Fatalf("por dono: %+v", funil.PorDono)
 	}
 

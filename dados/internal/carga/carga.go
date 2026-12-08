@@ -20,12 +20,18 @@ import (
 	"github.com/armando-couto/crm-ia/dados/internal/config"
 )
 
-// Fontes aceitas por Executar e por POST /v1/cargas.
+// Fontes aceitas por Executar e por POST /v1/cargas (FonteRegimes fica em
+// regimes.go). "tudo" confere as três.
 const (
 	FonteCNPJ = "cnpj"
 	FontePGFN = "pgfn"
 	FonteTudo = "tudo"
 )
+
+// FonteValida diz se a fonte é aceita por Executar.
+func FonteValida(f string) bool {
+	return f == FonteCNPJ || f == FontePGFN || f == FonteRegimes || f == FonteTudo
+}
 
 var (
 	// ErrEmCurso: já há uma carga rodando (neste processo ou em outro).
@@ -103,7 +109,7 @@ func (s *Servico) ExecutarReservada(ctx context.Context, fonte string) (err erro
 	if s.cfg.Amostra {
 		return ErrAmostra
 	}
-	if fonte != FonteCNPJ && fonte != FontePGFN && fonte != FonteTudo {
+	if !FonteValida(fonte) {
 		return fmt.Errorf("fonte desconhecida: %q", fonte)
 	}
 	// pool próprio da carga: sem statement_timeout e separado da busca
@@ -144,6 +150,9 @@ func (s *Servico) ExecutarReservada(ctx context.Context, fonte string) (err erro
 			err = fmt.Errorf("pânico na carga: %v", r)
 		}
 		est, _ := json.Marshal(e.estatisticas())
+		if len(e.avisos) > 0 {
+			e.resumo = strings.Join(naoVazios(append([]string{e.resumo}, e.avisos...)...), "; ")
+		}
 		switch {
 		case err == nil:
 			_, _ = pool.Exec(semCancelar, `UPDATE cargas SET estado = 'ociosa', etapa = $2, percentual = 100, erro = '', estatisticas = $3, finalizada_em = now(), atualizada_em = now() WHERE id = $1`, e.id, e.resumo, est)
@@ -184,7 +193,10 @@ type execucao struct {
 	inicio time.Time
 	resumo string
 
-	refCNPJ, refPGFN string
+	refCNPJ, refPGFN, refRegimes string
+	// avisos são falhas que não impedem a carga (regimes tributários):
+	// vão para a etapa da carga concluída
+	avisos []string
 
 	mu        sync.Mutex
 	est       map[string]Estatisticas // por tabela de carga
@@ -215,7 +227,7 @@ func (e *execucao) somar(tabela string, est Estatisticas) {
 }
 
 func (e *execucao) situacao(ctx context.Context, estado, etapa string, percentual int) {
-	ref := strings.TrimSpace(strings.Join(naoVazios(e.refCNPJ, e.refPGFN), " + "))
+	ref := strings.TrimSpace(strings.Join(naoVazios(e.refCNPJ, e.refPGFN, e.refRegimes), " + "))
 	if _, err := e.pool.Exec(ctx, `UPDATE cargas SET estado = $2, etapa = $3, percentual = $4, referencia = $5, atualizada_em = now() WHERE id = $1`, e.id, estado, etapa, percentual, ref); err != nil && ctx.Err() == nil {
 		slog.Warn("não foi possível gravar a situação da carga", "erro", err)
 	}
@@ -232,10 +244,13 @@ func naoVazios(v ...string) []string {
 }
 
 type metaAtual struct {
-	existe           bool
-	refCNPJ, refPGFN string
-	empresas         int64
-	ufs              []string
+	existe                       bool
+	refCNPJ, refPGFN, refRegimes string
+	empresas                     int64
+	ufs                          []string
+	// estrutura do esquema (1 = construído antes dos filtros de regime,
+	// raio e sócio; a meta antiga não tem a coluna)
+	estrutura int
 }
 
 func lerMeta(ctx context.Context, db Executor, esquema string) (metaAtual, error) {
@@ -244,7 +259,9 @@ func lerMeta(ctx context.Context, db Executor, esquema string) (metaAtual, error
 	if err != nil || !existe {
 		return m, err
 	}
-	err = db.QueryRow(ctx, fmt.Sprintf(`SELECT referencia_cnpj, referencia_pgfn, empresas, ufs FROM %s.meta LIMIT 1`, esquema)).Scan(&m.refCNPJ, &m.refPGFN, &m.empresas, &m.ufs)
+	err = db.QueryRow(ctx, fmt.Sprintf(`SELECT referencia_cnpj, referencia_pgfn, empresas, ufs,
+       coalesce(to_jsonb(m)->>'referencia_regimes', ''), coalesce((to_jsonb(m)->>'estrutura')::int, 1)
+FROM %s.meta m LIMIT 1`, esquema)).Scan(&m.refCNPJ, &m.refPGFN, &m.empresas, &m.ufs, &m.refRegimes, &m.estrutura)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return m, nil
 	}
@@ -288,11 +305,15 @@ func (e *execucao) rodar(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	regimesCarregada, err := e.referenciaRegimesCarregada(ctx)
+	if err != nil {
+		return err
+	}
 
 	// 1. descobrir a referência mais nova de cada fonte
-	var arquivosPGFN, arquivosCNPJ []ArquivoRemoto
+	var arquivosPGFN, arquivosCNPJ, arquivosRegimes []ArquivoRemoto
 	aguardando := false
-	if e.fonte != FonteCNPJ {
+	if e.fonte == FontePGFN || e.fonte == FonteTudo {
 		ref, arquivos, err := e.descobrirPGFN(ctx)
 		if err != nil {
 			return err
@@ -301,7 +322,21 @@ func (e *execucao) rodar(ctx context.Context) error {
 			e.refPGFN, arquivosPGFN = ref, arquivos
 		}
 	}
-	if e.fonte != FontePGFN {
+	if e.fonte == FonteRegimes || e.fonte == FonteTudo {
+		// falha nos regimes nunca impede a carga do CNPJ: vira aviso
+		ref, arquivos, err := e.descobrirRegimes(ctx)
+		switch {
+		case err != nil:
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			slog.Warn("regimes tributários indisponíveis", "erro", err)
+			e.avisos = append(e.avisos, "regimes tributários indisponíveis: "+err.Error())
+		case ref != "" && ref != regimesCarregada:
+			e.refRegimes, arquivosRegimes = ref, arquivos
+		}
+	}
+	if e.fonte == FonteCNPJ || e.fonte == FonteTudo {
 		ref, arquivos, err := e.descobrirCNPJ(ctx)
 		if err != nil {
 			return err
@@ -319,13 +354,31 @@ func (e *execucao) rodar(ctx context.Context) error {
 			}
 		}
 	}
-	if arquivosPGFN == nil && arquivosCNPJ == nil {
-		// nada novo para baixar; ainda pode faltar pôr em uso uma dívida já carregada
-		if atual.existe && pgfnCarregada != "" && pgfnCarregada != atual.refPGFN {
-			if err := e.construirETrocar(ctx, atual, "", pgfnCarregada); err != nil {
+	// reconstrução a partir da base em uso: dívida ou regimes já carregados e
+	// ainda fora dela, ou esquema construído por uma versão anterior
+	reconstruir := func() string {
+		if !atual.existe {
+			return ""
+		}
+		var motivos []string
+		if pgfnCarregada != "" && pgfnCarregada != atual.refPGFN {
+			motivos = append(motivos, "dívida ativa "+pgfnCarregada+" posta em uso")
+		}
+		if regimesCarregada != atual.refRegimes {
+			motivos = append(motivos, "regimes tributários "+regimesCarregada+" postos em uso")
+		}
+		if atual.estrutura < EstruturaServico {
+			motivos = append(motivos, "base reconstruída com os filtros novos")
+		}
+		return strings.Join(motivos, "; ")
+	}
+	if arquivosPGFN == nil && arquivosCNPJ == nil && arquivosRegimes == nil {
+		// nada novo para baixar; ainda pode faltar pôr em uso o que já foi carregado
+		if motivo := reconstruir(); motivo != "" {
+			if err := e.construirETrocar(ctx, atual, "", pgfnCarregada, regimesCarregada); err != nil {
 				return err
 			}
-			e.resumo = "dívida ativa " + pgfnCarregada + " posta em uso"
+			e.resumo = motivo
 			return nil
 		}
 		if aguardando {
@@ -346,6 +399,20 @@ func (e *execucao) rodar(ctx context.Context) error {
 		pgfnCarregada = e.refPGFN
 	}
 
+	// 2 a 4. regimes tributários: falha vira aviso e a carga segue
+	if arquivosRegimes != nil {
+		if err := e.carregarRegimes(ctx, arquivosRegimes); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			slog.Warn("regimes tributários não carregados; a carga segue sem eles", "erro", err)
+			e.avisos = append(e.avisos, "regimes tributários não carregados: "+err.Error())
+			e.refRegimes = ""
+		} else {
+			regimesCarregada = e.refRegimes
+		}
+	}
+
 	// 2 a 4. CNPJ: baixar, ler em fluxo e conferir
 	esquemaCarga := ""
 	if arquivosCNPJ != nil {
@@ -360,12 +427,26 @@ func (e *execucao) rodar(ctx context.Context) error {
 		if aguardando {
 			return ErrAguardando
 		}
-		e.resumo = "dívida ativa " + pgfnCarregada + " carregada; a base de empresas ainda não existe"
+		e.resumo = strings.Join(naoVazios(e.refPGFN, e.refRegimes), " + ") + " carregado; a base de empresas ainda não existe"
+		return nil
+	} else if arquivosPGFN == nil && e.refRegimes == "" {
+		// só os regimes foram tentados, e falharam
+		if motivo := reconstruir(); motivo != "" {
+			if err := e.construirETrocar(ctx, atual, "", pgfnCarregada, regimesCarregada); err != nil {
+				return err
+			}
+			e.resumo = motivo
+			return nil
+		}
+		if aguardando {
+			return ErrAguardando
+		}
+		e.resumo = "nada a fazer"
 		return nil
 	}
 
 	// 5 e 6. construir ao lado, trocar, aquecer e limpar
-	if err := e.construirETrocar(ctx, atual, esquemaCarga, pgfnCarregada); err != nil {
+	if err := e.construirETrocar(ctx, atual, esquemaCarga, pgfnCarregada, regimesCarregada); err != nil {
 		return err
 	}
 	if esquemaCarga != "" {
@@ -374,7 +455,7 @@ func (e *execucao) rodar(ctx context.Context) error {
 			slog.Warn("não foi possível apagar as tabelas de carga", "erro", err)
 		}
 	}
-	e.resumo = "base atualizada: " + strings.Join(naoVazios(e.refCNPJ, e.refPGFN), " + ")
+	e.resumo = "base atualizada: " + strings.Join(naoVazios(e.refCNPJ, e.refPGFN, e.refRegimes), " + ")
 	if aguardando {
 		return ErrAguardando
 	}
@@ -890,7 +971,7 @@ func (e *execucao) limpar(ctx context.Context, fonte, ref string) {
 	}
 }
 
-func (e *execucao) construirETrocar(ctx context.Context, atual metaAtual, esquemaCarga, refPGFN string) error {
+func (e *execucao) construirETrocar(ctx context.Context, atual metaAtual, esquemaCarga, refPGFN, refRegimes string) error {
 	refCNPJ := atual.refCNPJ
 	ufs := atual.ufs
 	if esquemaCarga != "" {
@@ -900,11 +981,15 @@ func (e *execucao) construirETrocar(ctx context.Context, atual metaAtual, esquem
 	if refPGFN != "" {
 		divida = "pgfn.divida"
 	}
+	regimes := ""
+	if refRegimes != "" {
+		regimes = EsquemaRegimes + ".regime"
+	}
 	e.situacao(ctx, "construindo", "preparando", 76)
 	err := Construir(ctx, e.conn, Construcao{
-		Destino: EsquemaServico, Carga: esquemaCarga, Divida: divida,
+		Destino: EsquemaServico, Carga: esquemaCarga, Divida: divida, Regimes: regimes,
 		Versao:         NovaVersao(refCNPJ, refPGFN),
-		ReferenciaCNPJ: refCNPJ, ReferenciaPGFN: refPGFN, UFs: ufs,
+		ReferenciaCNPJ: refCNPJ, ReferenciaPGFN: refPGFN, ReferenciaRegimes: refRegimes, UFs: ufs,
 		Estatisticas: e.estatisticas(),
 		Etapa: func(nome string, p int) {
 			e.situacao(ctx, "construindo", nome, 76+p*22/100)

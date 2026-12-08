@@ -19,7 +19,7 @@ import (
 var ColunasExportacaoLista = []string{
 	"cnpj", "razao_social", "nome_fantasia", "estado_item", "nota", "motivos_nota",
 	"uf", "municipio", "bairro", "cep", "endereco",
-	"cnae", "cnae_descricao", "porte", "natureza", "abertura", "capital", "simples", "mei", "pessoa_fisica",
+	"cnae", "cnae_descricao", "porte", "natureza", "abertura", "capital", "simples", "regime_tributario", "mei", "pessoa_fisica",
 	"telefone_principal", "telefones", "emails", "decisores", "site",
 	"tem_celular", "tem_whatsapp", "tem_divida", "divida_total",
 	"enriquecido_em", "provedor", "enviado_em",
@@ -126,6 +126,10 @@ func LinhaExportacaoItem(it *models.ProspItem) []string {
 	if it.EnviadoEm != nil {
 		enviadoEm = it.EnviadoEm.Format("2006-01-02 15:04")
 	}
+	regime := ""
+	if dados.Regime != nil {
+		regime = models.ProspRegimeRotulo(*dados.Regime)
+	}
 	cnae := ""
 	if it.CnaeCodigo > 0 {
 		cnae = strconv.Itoa(it.CnaeCodigo)
@@ -135,7 +139,7 @@ func LinhaExportacaoItem(it *models.ProspItem) []string {
 		models.FormatarCNPJ(it.CNPJ), it.RazaoSocial, it.NomeFantasia, it.Estado, strconv.Itoa(it.Nota), strings.Join(motivos, "; "),
 		it.UF, it.Municipio, end.Bairro, end.CEP, endereco,
 		cnae, it.CnaeDescricao, it.Porte, dados.Natureza.Descricao, data(dados.Abertura), capital,
-		sim(dados.Simples), sim(dados.MEI), sim(it.PessoaFisica),
+		sim(dados.Simples), regime, sim(dados.MEI), sim(it.PessoaFisica),
 		it.TelefonePrincipal, strings.Join(telefones, " | "), strings.Join(emails, " | "), strings.Join(decisores, " | "), site,
 		sim(it.TemCelular), sim(it.TemWhatsApp), sim(it.TemDivida), divida,
 		enriquecidoEm, it.EnriquecimentoProvedor, enviadoEm,

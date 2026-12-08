@@ -2,7 +2,7 @@
 import { ref, watch } from 'vue'
 import { api, foiAbortado } from '../../api'
 import { formatDate, formatMoney, mascaraCNPJ } from '../../format'
-import { porteLabels, type EmpresaPrevia, type Filtros, type Ordem, type PreviaResposta } from '../../types-prospeccao'
+import { porteLabels, regimeEmpresaLabels, type EmpresaPrevia, type Filtros, type Ordem, type PreviaResposta } from '../../types-prospeccao'
 import ModalDialog from '../ModalDialog.vue'
 import { formatarCnae } from './filtros'
 
@@ -65,7 +65,7 @@ watch(
             <th>Empresa</th>
             <th>Cidade</th>
             <th>Atividade</th>
-            <th>Porte</th>
+            <th>Porte e regime</th>
             <th>Abertura</th>
             <th>Contato</th>
           </tr>
@@ -86,6 +86,7 @@ watch(
             <td>
               {{ porteLabels[e.porte] }}
               <div v-if="e.capital" class="muted pequeno">{{ formatMoney(e.capital) }}</div>
+              <div v-if="e.regime" class="muted pequeno regime">{{ regimeEmpresaLabels[e.regime] ?? e.regime }}</div>
             </td>
             <td>{{ formatDate(e.abertura) }}</td>
             <td class="selos">

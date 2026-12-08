@@ -26,7 +26,16 @@ import SalvarSegmentoDialog from '../components/prospeccao/SalvarSegmentoDialog.
 import ColarCnpjsDialog from '../components/prospeccao/ColarCnpjsDialog.vue'
 import ListasTab from '../components/prospeccao/ListasTab.vue'
 import SegmentosTab from '../components/prospeccao/SegmentosTab.vue'
-import { carregarRotulos, deFiltros, formVazio, paraFiltros, sugerirNome, type FormFiltros } from '../components/prospeccao/filtros'
+import {
+  carregarRotulos,
+  deFiltros,
+  formVazio,
+  paraFiltros,
+  sugerirNome,
+  temErros,
+  validarFormulario,
+  type FormFiltros
+} from '../components/prospeccao/filtros'
 
 type Aba = 'nova' | 'listas' | 'segmentos'
 const ABAS: { valor: Aba; rotulo: string }[] = [
@@ -118,7 +127,9 @@ let filtrosDoSegmento = ''
 
 const filtros = computed(() => paraFiltros(form.value))
 const chaveFiltros = computed(() => JSON.stringify(filtros.value))
-const podeContar = computed(() => temFiltroObrigatorio(filtros.value))
+/** Regras do contrato conferidas no navegador: com erro, nem conta (evita o 422). */
+const invalido = computed(() => temErros(validarFormulario(form.value)))
+const podeContar = computed(() => temFiltroObrigatorio(filtros.value) && !invalido.value)
 const segmentoIntacto = computed(() => !!segmentoAtual.value && chaveFiltros.value === filtrosDoSegmento)
 
 const contagem = useConsultaAdiada(
@@ -293,6 +304,9 @@ onMounted(async () => {
           <div class="contagem">
             <template v-if="bloqueado">
               <span class="muted">A contagem fica disponível quando a base estiver pronta.</span>
+            </template>
+            <template v-else-if="invalido">
+              <span class="error-text">Corrija os filtros destacados para ver a contagem.</span>
             </template>
             <template v-else-if="!podeContar">
               <span class="muted">Escolha um segmento (CNAE) ou um lugar (UF ou cidade)</span>
@@ -480,6 +494,19 @@ onMounted(async () => {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+}
+@media (max-width: 640px) {
+  .rodape-contagem {
+    padding: 10px 12px;
+    margin-left: -4px;
+    margin-right: -4px;
+  }
+  .botoes {
+    width: 100%;
+  }
+  .botoes .btn {
+    flex: 1 1 auto;
+  }
 }
 @keyframes gira {
   to {

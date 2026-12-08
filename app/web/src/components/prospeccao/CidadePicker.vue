@@ -2,7 +2,7 @@
 import { computed, watch } from 'vue'
 import { api } from '../../api'
 import { useConsultaAdiada } from '../../composables/useConsultaAdiada'
-import { formatNumber } from '../../format'
+import { formatCompact, formatNumber } from '../../format'
 import type { Catalogo, CatalogoMunicipio } from '../../types-prospeccao'
 import BuscaChips from './BuscaChips.vue'
 
@@ -83,7 +83,11 @@ const dica = computed(() =>
     <template #opcao="{ item }">
       <span class="linha">
         <span class="nome">{{ item.nome }}<span class="uf">/{{ item.uf }}</span></span>
-        <span v-if="item.empresas" class="qtd">{{ formatNumber(item.empresas) }} empresas</span>
+        <span class="qtd">
+          <template v-if="item.empresas">{{ formatNumber(item.empresas) }} empresas</template>
+          <template v-if="item.empresas && item.habitantes"> · </template>
+          <template v-if="item.habitantes">{{ formatCompact(item.habitantes) }} hab.</template>
+        </span>
       </span>
     </template>
     <template v-if="busca.erro.value" #rodape>

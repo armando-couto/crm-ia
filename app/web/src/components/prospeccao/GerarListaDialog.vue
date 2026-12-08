@@ -8,7 +8,9 @@ import { tetoQuantidade } from './filtros'
 
 /**
  * Confirmação de "Gerar lista": nome, quantidade (limitada ao total e à cota
- * restante), exclusões e quanto da cota do mês a lista vai usar.
+ * restante), exclusões e quanto da cota do mês a lista vai usar. Com CNPJs
+ * informados nos filtros a lista é de origem `cnpjs` e a quantidade é o
+ * número de CNPJs.
  */
 const props = defineProps<{
   open: boolean
@@ -35,7 +37,15 @@ const excluirEmListas = ref(true)
 const salvando = ref(false)
 const erro = ref('')
 
-const teto = computed(() => tetoQuantidade(props.contagem, props.cota))
+/** CNPJs vindos de "Pesquisar empresa específica". */
+const cnpjs = computed(() => props.filtros.cnpjs ?? [])
+const modoCnpjs = computed(() => cnpjs.value.length > 0)
+const teto = computed(() => {
+  if (!modoCnpjs.value) return tetoQuantidade(props.contagem, props.cota)
+  // A quantidade é o número de CNPJs; a cota corta o que passar (o serviço avisa).
+  return { maximo: props.cota.restante > 0 ? cnpjs.value.length : 0, podeSairMenor: true }
+})
+const acimaDaCota = computed(() => modoCnpjs.value && props.cota.restante > 0 && cnpjs.value.length > props.cota.restante)
 const atalhos = computed(() => [100, 500, 1000, 5000].filter((n) => n < teto.value.maximo))
 
 watch(
@@ -44,7 +54,7 @@ watch(
     if (!aberto) return
     nome.value = props.nomeSugerido
     descricao.value = ''
-    quantidade.value = Math.min(teto.value.maximo, 500)
+    quantidade.value = modoCnpjs.value ? teto.value.maximo : Math.min(teto.value.maximo, 500)
     excluirNoCrm.value = true
     excluirEmListas.value = true
     erro.value = ''
@@ -68,7 +78,7 @@ async function gerar() {
   erro.value = ''
   const corpo: CriarLista = {
     nome: nome.value.trim(),
-    origem: 'base',
+    origem: modoCnpjs.value ? 'cnpjs' : 'base',
     filtros: props.filtros,
     ordem: props.ordem,
     quantidade: quantidade.value,
@@ -92,7 +102,7 @@ async function gerar() {
   <ModalDialog title="Gerar lista" :open="open" @close="emit('close')">
     <form id="form-gerar-lista" @submit.prevent="gerar">
       <p class="resumo">
-        <strong>{{ formatContagem(contagem) }}</strong> empresas nos filtros escolhidos. Você decide quantas entram na lista.
+        <strong>{{ formatContagem(contagem) }}</strong> empresas nos filtros escolhidos.<template v-if="!modoCnpjs"> Você decide quantas entram na lista.</template>
       </p>
 
       <div v-if="teto.maximo <= 0" class="faixa red">
@@ -106,7 +116,17 @@ async function gerar() {
           <input id="gl-nome" v-model="nome" type="text" maxlength="120" required placeholder="Ex.: Restaurantes de Fortaleza" />
         </div>
 
-        <div class="field">
+        <div v-if="modoCnpjs" class="field">
+          <span class="rotulo-cnpjs">Empresas</span>
+          <p class="nota-cnpjs">
+            Lista com os <strong>{{ formatNumber(cnpjs.length) }}</strong> CNPJs informados; os que não estiverem na base ficam de fora.
+          </p>
+          <span v-if="acimaDaCota" class="faixa amber">
+            Restam {{ formatNumber(cota.restante) }} leads na cota do mês: a lista sai com no máximo {{ formatNumber(cota.restante) }} empresas.
+          </span>
+        </div>
+
+        <div v-else class="field">
           <label for="gl-quantidade">Quantas empresas?</label>
           <div class="quantidade">
             <input id="gl-quantidade" v-model.number="quantidade" type="number" min="1" :max="teto.maximo" step="1" required />
@@ -132,7 +152,7 @@ async function gerar() {
           <input id="gl-descricao" v-model="descricao" type="text" maxlength="240" placeholder="Para que serve esta lista" />
         </div>
 
-        <p v-if="quantidadeValida" class="uso">
+        <p v-if="quantidadeValida && !acimaDaCota" class="uso">
           Esta lista usa <strong>{{ formatNumber(quantidade) }}</strong> dos seus
           <strong>{{ formatNumber(cota.restante) }}</strong> leads restantes no mês.
         </p>
@@ -166,6 +186,14 @@ async function gerar() {
 }
 .nota {
   font-size: 12.5px;
+}
+.rotulo-cnpjs {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ci-text-2);
+}
+.nota-cnpjs {
+  margin: 0 0 6px;
 }
 .exclusoes {
   border: 1px solid var(--ci-border);

@@ -482,3 +482,25 @@ body.modo-reuniao .content {
   text-decoration: line-through;
   color: var(--ci-text-3);
 }
+
+/* ===== Impressão =====
+   Ficha da empresa (e o que mais pedir "Imprimir"): sem menu, sem barra do
+   topo e sem botões; `.nao-imprimir` some do papel. */
+@media print {
+  .sidebar,
+  .topbar,
+  .nao-imprimir,
+  .toast-holder {
+    display: none !important;
+  }
+  .content {
+    overflow: visible !important;
+  }
+  body {
+    background: #fff !important;
+  }
+  .page {
+    padding: 0 !important;
+    max-width: none !important;
+  }
+}

@@ -82,5 +82,56 @@ func TestGerarEDeterministicoEFicticio(t *testing.T) {
 		if !strings.HasPrefix(s[2].(string), "Sócio Exemplo ") || !strings.HasPrefix(s[3].(string), "***") {
 			t.Fatalf("sócio fora da regra: %v", s)
 		}
+		if len(s) != len(carga.LeiauteSocios.Colunas) || carga.FaixaEtaria(s[7].(string)) == nil {
+			t.Fatalf("sócio sem faixa etária: %v", s)
+		}
+	}
+	// MEI com data de opção e ex-MEI (desenquadrado) com opção e exclusão
+	meis, exMEIs := 0, 0
+	for _, s := range a.Simples {
+		switch {
+		case s[2] == "S" && s[5] != nil && s[6] == nil:
+			meis++
+		case s[2] == "N" && s[5] != nil && s[6] != nil:
+			exMEIs++
+		}
+	}
+	if meis == 0 || exMEIs == 0 {
+		t.Fatalf("MEI com data = %d, ex-MEI = %d", meis, exMEIs)
+	}
+	// regimes em mais de um ano para a mesma raiz (histórico da ficha)
+	anos := map[string]map[string]bool{}
+	for _, r := range a.Regimes {
+		if anos[r[0].(string)] == nil {
+			anos[r[0].(string)] = map[string]bool{}
+		}
+		anos[r[0].(string)][r[1].(string)] = true
+	}
+	varios := 0
+	for _, v := range anos {
+		if len(v) >= 3 {
+			varios++
+		}
+	}
+	if varios < 10 {
+		t.Fatalf("raízes com 3 ou mais anos de ECF = %d", varios)
+	}
+	// histórico da dívida: só trimestres anteriores ao em uso, com quitadas
+	devedores := map[string]bool{}
+	for _, d := range a.Dividas {
+		devedores[d[0].(string)] = true
+	}
+	quitadas, refs := 0, map[string]bool{}
+	for _, h := range a.DividasHistorico {
+		if len(h) != 4 || h[0] == ReferenciaPGFN {
+			t.Fatalf("retrato fora da regra: %v", h)
+		}
+		refs[h[0].(string)] = true
+		if !devedores[h[1].(string)] {
+			quitadas++
+		}
+	}
+	if len(refs) != len(TrimestresPGFN)-1 || quitadas == 0 {
+		t.Fatalf("trimestres anteriores = %v, retratos de dívidas quitadas = %d", refs, quitadas)
 	}
 }

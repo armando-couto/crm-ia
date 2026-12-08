@@ -305,6 +305,11 @@ func Register(app *iris.Application) {
 	auth.Get("/prospeccao/municipios/proximo", can(models.PermProspectingView), controllers.ProspeccaoMunicipioProximo)
 	auth.Post("/prospeccao/contagem", can(models.PermProspectingView), controllers.ProspeccaoContagem)
 	auth.Post("/prospeccao/previa", can(models.PermProspectingView), controllers.ProspeccaoPrevia)
+	// Tela inicial (números da base, pesquisas recentes) e página da empresa.
+	auth.Get("/prospeccao/estatisticas", can(models.PermProspectingView), controllers.ProspeccaoEstatisticas)
+	auth.Get("/prospeccao/empresas/{cnpj:string}", can(models.PermProspectingView), controllers.ProspeccaoEmpresa)
+	auth.Get("/prospeccao/pesquisas-recentes", can(models.PermProspectingView), controllers.ListProspPesquisasRecentes)
+	auth.Post("/prospeccao/pesquisas-recentes", can(models.PermProspectingView), controllers.RegistrarProspPesquisaRecente)
 
 	auth.Get("/prospeccao/segmentos", can(models.PermProspectingView), controllers.ListProspSegmentos)
 	auth.Post("/prospeccao/segmentos", can(models.PermProspectingManage), controllers.CreateProspSegmento)

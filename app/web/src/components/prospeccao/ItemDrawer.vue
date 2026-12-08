@@ -142,6 +142,12 @@ const titulo = computed(() => item.value?.nome_fantasia || item.value?.razao_soc
         <br />
         {{ item.cnae_descricao }} · {{ item.municipio }}/{{ item.uf }}
       </p>
+      <p class="abrir-ficha">
+        <RouterLink class="btn btn-outline btn-sm" :to="{ name: 'prospect-company', params: { cnpj: item.cnpj } }">
+          Ver ficha completa
+        </RouterLink>
+        <span class="muted">regimes por ano, dívidas por trimestre e filiais</span>
+      </p>
 
       <div v-if="item.pessoa_fisica" class="faixa amber">
         Pessoa física (MEI ou empresário individual): use o contato só para a oferta à empresa e respeite pedidos de não contato.
@@ -307,6 +313,14 @@ const titulo = computed(() => item.value?.nome_fantasia || item.value?.razao_soc
 </template>
 
 <style scoped>
+.abrir-ficha {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 12.5px;
+}
 .titulo h3 {
   margin: 0 0 6px;
 }

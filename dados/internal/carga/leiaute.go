@@ -146,12 +146,13 @@ var (
 
 	// Simples: cnpj_basico, opcao_simples, data_opcao, data_exclusao,
 	// opcao_mei, data_opcao_mei, data_exclusao_mei. Entram os optantes e os
-	// que já optaram e foram excluídos (regime "excluido_simples"); as datas
-	// de opção e de exclusão decidem, na construção, entre o Simples e o
-	// regime declarado na ECF.
+	// que já optaram e foram excluídos (regime "excluido_simples"), do
+	// Simples ou do MEI; as datas de opção e de exclusão do Simples decidem,
+	// na construção, entre o Simples e o regime declarado na ECF, e as do MEI
+	// vão para a ficha.
 	LeiauteSimples = Leiaute{
 		Tabela: "simples", Campos: 7,
-		Colunas: []string{"cnpj_basico", "simples", "mei", "opcao", "exclusao"},
+		Colunas: []string{"cnpj_basico", "simples", "mei", "opcao", "exclusao", "mei_opcao", "mei_exclusao"},
 		Linha: func(r []string, e *Estatisticas, _ map[string]bool) []any {
 			b := basico(r[0])
 			if b == "" {
@@ -160,10 +161,11 @@ var (
 			}
 			s, m := strings.TrimSpace(r[1]) == "S", strings.TrimSpace(r[4]) == "S"
 			opcao, exclusao := texto.Data(r[2]), texto.Data(r[3])
-			if !s && !m && exclusao == "" {
+			meiOpcao, meiExclusao := texto.Data(r[5]), texto.Data(r[6])
+			if !s && !m && exclusao == "" && meiExclusao == "" {
 				return nil
 			}
-			return []any{b, sn(s), sn(m), nulo(opcao), nulo(exclusao)}
+			return []any{b, sn(s), sn(m), nulo(opcao), nulo(exclusao), nulo(meiOpcao), nulo(meiExclusao)}
 		},
 	}
 
@@ -172,16 +174,20 @@ var (
 	// do representante, qualificacao do representante, faixa_etaria.
 	LeiauteSocios = Leiaute{
 		Tabela: "socios", Campos: 11,
-		Colunas: []string{"cnpj_basico", "tipo", "nome", "documento", "qualificacao", "desde", "representante"},
+		Colunas: []string{"cnpj_basico", "tipo", "nome", "documento", "qualificacao", "desde", "representante", "faixa_etaria"},
 		Linha: func(r []string, e *Estatisticas, _ map[string]bool) []any {
 			b := basico(r[0])
 			if b == "" {
 				e.Invalidas++
 				return nil
 			}
-			if f := strings.TrimSpace(r[10]); f == "1" || f == "2" {
+			faixa := strings.TrimSpace(r[10])
+			if faixa == "1" || faixa == "2" {
 				e.Menores++ // menores de idade nunca entram na base
 				return nil
+			}
+			if FaixaEtaria(faixa) == nil {
+				faixa = "" // 0 (não se aplica) ou fora da tabela
 			}
 			tipo := "pf"
 			switch strings.TrimSpace(r[1]) {
@@ -194,7 +200,7 @@ var (
 			if tipo != "pj" {
 				doc = texto.MascaraCPF(doc) // já vem mascarado; garante que segue assim
 			}
-			return []any{b, tipo, nulo(nome(r[2], e)), nulo(doc), nulo(texto.Codigo(r[4], 2)), nulo(texto.Data(r[5])), nulo(nome(r[8], e))}
+			return []any{b, tipo, nulo(nome(r[2], e)), nulo(doc), nulo(texto.Codigo(r[4], 2)), nulo(texto.Data(r[5])), nulo(nome(r[8], e)), nulo(faixa)}
 		},
 	}
 
@@ -223,6 +229,23 @@ var (
 	LeiauteNaturezas     = dominio("naturezas", 4)
 	LeiauteQualificacoes = dominio("qualificacoes", 2)
 )
+
+// faixasEtarias traduz o código da faixa etária do sócio (arquivo Sócios
+// da Receita). 1 (0 a 12 anos) e 2 (13 a 20 anos) nunca entram na base; 0
+// é "não se aplica" (sócio pessoa jurídica ou estrangeiro).
+var faixasEtarias = map[string]string{
+	"3": "21 a 30 anos", "4": "31 a 40 anos", "5": "41 a 50 anos", "6": "51 a 60 anos",
+	"7": "61 a 70 anos", "8": "71 a 80 anos", "9": "mais de 80 anos",
+}
+
+// FaixaEtaria devolve o rótulo da faixa etária do sócio pelo código da
+// Receita; nil para 0, vazio, menores de idade e código desconhecido.
+func FaixaEtaria(codigo string) *string {
+	if r, ok := faixasEtarias[strings.TrimSpace(codigo)]; ok {
+		return &r
+	}
+	return nil
+}
 
 func dominio(tabela string, digitos int) Leiaute {
 	return Leiaute{

@@ -216,6 +216,25 @@ func TestSociosDescartaMenoresEMantemMascara(t *testing.T) {
 	if s["CPF COMPLETO EXEMPLO"]["documento"] != "***444777**" {
 		t.Errorf("CPF completo não foi mascarado: %v", s["CPF COMPLETO EXEMPLO"]["documento"])
 	}
+	// faixa etária: o código da Receita; 0 (não se aplica) vira nulo
+	for nome, faixa := range map[string]any{"JOSÉ EXEMPLO DA SILVA": "5", "HOLDING EXEMPLO LTDA": nil, "JOHN EXAMPLE": "6", "CPF COMPLETO EXEMPLO": "4"} {
+		if s[nome]["faixa_etaria"] != faixa {
+			t.Errorf("faixa etária de %s = %v, esperado %v", nome, s[nome]["faixa_etaria"], faixa)
+		}
+	}
+}
+
+func TestFaixaEtaria(t *testing.T) {
+	for codigo, rotulo := range map[string]string{"3": "21 a 30 anos", "5": "41 a 50 anos", " 8 ": "71 a 80 anos", "9": "mais de 80 anos"} {
+		if r := FaixaEtaria(codigo); r == nil || *r != rotulo {
+			t.Errorf("FaixaEtaria(%q) = %v, esperado %q", codigo, r, rotulo)
+		}
+	}
+	for _, codigo := range []string{"", "0", "1", "2", "10", "x"} {
+		if r := FaixaEtaria(codigo); r != nil {
+			t.Errorf("FaixaEtaria(%q) = %q, esperado nulo", codigo, *r)
+		}
+	}
 }
 
 func TestSimplesOptantesEExcluidos(t *testing.T) {
@@ -232,9 +251,18 @@ func TestSimplesOptantesEExcluidos(t *testing.T) {
 	if e := s["12ABC345"]; e["simples"] != "N" || e["opcao"] != "2000-01-01" || e["exclusao"] != "2010-01-01" {
 		t.Fatalf("excluído = %v", e)
 	}
+	// datas do MEI: opção do MEI ativo; quem nunca foi MEI fica sem elas
+	if s["00000002"]["mei_opcao"] != "2020-01-01" || s["00000002"]["mei_exclusao"] != nil || s["00000001"]["mei_opcao"] != nil {
+		t.Fatalf("datas do MEI = %v", s)
+	}
 	// nunca optou (ou opção sem exclusão registrada e sem MEI): fica fora
 	if LeiauteSimples.Linha([]string{"00000009", "N", "00000000", "00000000", "N", "00000000", "00000000"}, &Estatisticas{}, nil) != nil {
 		t.Fatal("quem nunca optou não entra")
+	}
+	// ex-MEI (desenquadrado, sem Simples registrado): entra pelas datas do MEI
+	l := LeiauteSimples.Linha([]string{"00000010", "N", "00000000", "00000000", "N", "20150101", "20190630"}, &Estatisticas{}, nil)
+	if len(l) != len(LeiauteSimples.Colunas) || l[2] != "N" || l[5] != "2015-01-01" || l[6] != "2019-06-30" {
+		t.Fatalf("ex-MEI = %v", l)
 	}
 }
 

@@ -606,6 +606,7 @@ void carregarPlataforma()
                 <div class="nome">{{ i.nome_fantasia || i.razao_social }}</div>
                 <div class="muted pequeno">
                   {{ mascaraCNPJ(i.cnpj) }}<span v-if="i.cnae_descricao"> · {{ i.cnae_descricao }}</span>
+                  · <RouterLink class="ver-ficha" :to="{ name: 'prospect-company', params: { cnpj: i.cnpj } }" @click.stop>ver ficha</RouterLink>
                 </div>
               </td>
               <td>{{ i.municipio }}/{{ i.uf }}</td>

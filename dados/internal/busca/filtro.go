@@ -33,6 +33,10 @@ type sinal struct {
 type plano struct {
 	vazio bool // o filtro não casa com nada (prefixo de CNAE sem subclasse...)
 
+	// estrutura do esquema (carga.Estrutura*): diz que colunas os cubos e a
+	// tabela de busca têm
+	estrutura int
+
 	cnpjs []string
 
 	ufs        []string
@@ -191,7 +195,7 @@ func centavos(campo string, v *float64) (int64, bool, error) {
 // estabelecimento (CNPJ de 14); com cnpjs os demais filtros são ignorados,
 // exceto incluir_pf.
 func (c *catalogo) planejar(f Filtros) (*plano, error) {
-	p := &plano{}
+	p := &plano{estrutura: c.estrutura}
 	if !f.IncluirPF {
 		// pessoa física (MEI, empresário individual, naturezas 4000 a 4999)
 		// fica fora por padrão
@@ -221,7 +225,7 @@ func (c *catalogo) planejar(f Filtros) (*plano, error) {
 		return nil, invalido("informe ao menos um filtro entre ufs, municipios, raio, cnaes, cnae_prefixos e cnpjs")
 	}
 	// esquema construído antes dos filtros novos: recusa até a reconstrução
-	if c.estrutura < carga.EstruturaServico {
+	if c.estrutura < carga.EstruturaFiltros {
 		for nome, usado := range map[string]bool{"regimes": len(f.Regimes) > 0, "logradouro": f.Logradouro != "" || f.Numero != "",
 			"raio": temRaio, "habitantes": f.HabitantesMin != nil || f.HabitantesMax != nil, "com_fixo": f.ComFixo,
 			"email_tipo": f.EmailTipo != "", "socio_nome": f.SocioNome != ""} {
@@ -315,7 +319,8 @@ func (c *catalogo) planejar(f Filtros) (*plano, error) {
 	}
 	sort.Strings(p.ufs)
 
-	// CNAE: códigos exatos e prefixos (2 a 5 dígitos) expandidos pelo catálogo
+	// CNAE: códigos exatos e prefixos (letra da seção ou 2 a 7 dígitos)
+	// expandidos pelo catálogo
 	if len(f.Cnaes) > 0 || len(f.CnaePrefixos) > 0 {
 		p.filtraCnae, p.qualquerPosicao = true, f.CnaeSecundario
 		codigos := map[int32]bool{}
@@ -326,9 +331,18 @@ func (c *catalogo) planejar(f Filtros) (*plano, error) {
 			codigos[int32(v)] = true
 		}
 		for _, v := range f.CnaePrefixos {
+			if secao, ok := secaoPorLetra(v); ok {
+				// seção (A a U): as subclasses das divisões dela
+				for _, cod := range c.subclasses {
+					if divisaoNaSecao(fmt.Sprintf("%07d", cod), secao) {
+						codigos[int32(cod)] = true
+					}
+				}
+				continue
+			}
 			pre := texto.SoDigitos(v)
 			if len(pre) < 2 || len(pre) > 7 {
-				return nil, invalido(fmt.Sprintf("prefixo de CNAE inválido: %q (2 a 5 dígitos)", v))
+				return nil, invalido(fmt.Sprintf("prefixo de CNAE inválido: %q (letra da seção, de A a U, ou 2 a 7 dígitos)", v))
 			}
 			for _, cod := range c.subclasses {
 				if strings.HasPrefix(fmt.Sprintf("%07d", cod), pre) {
@@ -469,12 +483,23 @@ func (c *catalogo) planejar(f Filtros) (*plano, error) {
 			p.extras = append(p.extras, func(b *sqlb) string { return "b.regime = ANY(" + b.p(codigos) + ")" })
 		}
 	}
+	// e-mail pessoal é sinal dos cubos a partir da EstruturaFicha; antes,
+	// só coluna da tabela de busca
+	emailNosCubos := c.estrutura >= carga.EstruturaFicha
 	switch strings.ToLower(strings.TrimSpace(f.EmailTipo)) {
 	case "", "todos":
 	case EmailCorporativo:
-		p.extras = append(p.extras, func(*sqlb) string { return "b.tem_email AND NOT b.email_pessoal" })
+		if emailNosCubos {
+			p.sinais = append(p.sinais, sinal{"tem_email", true}, sinal{"email_pessoal", false})
+		} else {
+			p.extras = append(p.extras, func(*sqlb) string { return "b.tem_email AND NOT b.email_pessoal" })
+		}
 	case EmailPessoal:
-		p.extras = append(p.extras, func(*sqlb) string { return "b.email_pessoal" })
+		if emailNosCubos {
+			p.sinais = append(p.sinais, sinal{"email_pessoal", true})
+		} else {
+			p.extras = append(p.extras, func(*sqlb) string { return "b.email_pessoal" })
+		}
 	default:
 		return nil, invalido(fmt.Sprintf("valor inválido em email_tipo: %q (corporativo ou pessoal)", f.EmailTipo))
 	}

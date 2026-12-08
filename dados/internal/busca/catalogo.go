@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/armando-couto/crm-ia/dados/internal/carga"
 	"github.com/armando-couto/crm-ia/dados/internal/geo"
 	"github.com/armando-couto/crm-ia/dados/internal/texto"
 )
@@ -32,8 +33,77 @@ type nivelCnae struct {
 	codigo, descricao, busca, nivel string
 }
 
+// secaoCnae é uma seção da CNAE 2.3 (IBGE): a letra e a faixa de divisões
+// (dois primeiros dígitos) que ela abrange.
+type secaoCnae struct {
+	letra     string
+	de, ate   int
+	descricao string
+}
+
+// secoesCnae são as 21 seções da CNAE 2.3 (IBGE, mesma fonte da hierarquia).
+var secoesCnae = []secaoCnae{
+	{"A", 1, 3, "AGRICULTURA, PECUÁRIA, PRODUÇÃO FLORESTAL, PESCA E AQÜICULTURA"},
+	{"B", 5, 9, "INDÚSTRIAS EXTRATIVAS"},
+	{"C", 10, 33, "INDÚSTRIAS DE TRANSFORMAÇÃO"},
+	{"D", 35, 35, "ELETRICIDADE E GÁS"},
+	{"E", 36, 39, "ÁGUA, ESGOTO, ATIVIDADES DE GESTÃO DE RESÍDUOS E DESCONTAMINAÇÃO"},
+	{"F", 41, 43, "CONSTRUÇÃO"},
+	{"G", 45, 47, "COMÉRCIO; REPARAÇÃO DE VEÍCULOS AUTOMOTORES E MOTOCICLETAS"},
+	{"H", 49, 53, "TRANSPORTE, ARMAZENAGEM E CORREIO"},
+	{"I", 55, 56, "ALOJAMENTO E ALIMENTAÇÃO"},
+	{"J", 58, 63, "INFORMAÇÃO E COMUNICAÇÃO"},
+	{"K", 64, 66, "ATIVIDADES FINANCEIRAS, DE SEGUROS E SERVIÇOS RELACIONADOS"},
+	{"L", 68, 68, "ATIVIDADES IMOBILIÁRIAS"},
+	{"M", 69, 75, "ATIVIDADES PROFISSIONAIS, CIENTÍFICAS E TÉCNICAS"},
+	{"N", 77, 82, "ATIVIDADES ADMINISTRATIVAS E SERVIÇOS COMPLEMENTARES"},
+	{"O", 84, 84, "ADMINISTRAÇÃO PÚBLICA, DEFESA E SEGURIDADE SOCIAL"},
+	{"P", 85, 85, "EDUCAÇÃO"},
+	{"Q", 86, 88, "SAÚDE HUMANA E SERVIÇOS SOCIAIS"},
+	{"R", 90, 93, "ARTES, CULTURA, ESPORTE E RECREAÇÃO"},
+	{"S", 94, 96, "OUTRAS ATIVIDADES DE SERVIÇOS"},
+	{"T", 97, 97, "SERVIÇOS DOMÉSTICOS"},
+	{"U", 99, 99, "ORGANISMOS INTERNACIONAIS E OUTRAS INSTITUIÇÕES EXTRATERRITORIAIS"},
+}
+
+// secaoPorLetra devolve a seção pela letra (sem caixa); ok=false fora de A
+// a U.
+func secaoPorLetra(v string) (secaoCnae, bool) {
+	v = strings.ToUpper(strings.TrimSpace(v))
+	for _, s := range secoesCnae {
+		if s.letra == v {
+			return s, true
+		}
+	}
+	return secaoCnae{}, false
+}
+
+// letraDaSecao reconhece a consulta por seção: "G", "secao G", "seção g".
+func letraDaSecao(q string) (secaoCnae, bool) {
+	t := texto.SemAcento(q)
+	t = strings.TrimSpace(strings.TrimPrefix(t, "SECAO"))
+	if len(t) != 1 {
+		return secaoCnae{}, false
+	}
+	return secaoPorLetra(t)
+}
+
+// divisaoNaSecao diz se o código (divisão, grupo, classe ou subclasse)
+// pertence à seção.
+func divisaoNaSecao(codigo string, s secaoCnae) bool {
+	if len(codigo) < 2 {
+		return false
+	}
+	d, err := strconv.Atoi(codigo[:2])
+	return err == nil && d >= s.de && d <= s.ate
+}
+
 var hierarquia = func() []nivelCnae {
 	var itens []nivelCnae
+	for _, s := range secoesCnae {
+		d := frase(s.descricao)
+		itens = append(itens, nivelCnae{codigo: s.letra, nivel: "secao", descricao: d, busca: texto.SemAcento(d)})
+	}
 	for _, l := range strings.Split(hierarquiaTSV, "\n") {
 		c := strings.SplitN(strings.TrimSpace(l), "\t", 3)
 		if len(c) != 3 {
@@ -74,19 +144,27 @@ type municipio struct {
 // catálogos e faixas de id.
 type catalogo struct {
 	base Base
-	// estrutura do esquema (carga.EstruturaServico); abaixo de 2 os filtros
-	// e as ordens novos ficam indisponíveis até a reconstrução
-	estrutura  int
-	cnaes      []nivelCnae // subclasses da Receita seguidas da hierarquia do IBGE
-	cnaeDesc   map[int]string
-	subclasses []int // códigos de 7 dígitos, para expandir prefixos
-	municipios []municipio
-	munPorCod  map[int]*municipio
-	naturezas  []ItemNatureza
-	natDesc    map[int]string
-	ufs        []ItemUF
-	faixaUF    map[string]faixa
-	faixaMun   map[int]faixa
+	// estrutura do esquema (carga.Estrutura*); abaixo de EstruturaFiltros os
+	// filtros e as ordens novos ficam indisponíveis até a reconstrução, e
+	// abaixo de EstruturaFicha os campos novos da ficha saem nulos ou vazios
+	estrutura int
+	// trimestres da PGFN guardados no histórico da dívida, do mais antigo ao
+	// mais recente
+	trimestres []string
+	// dividaTotal da meta; nil em esquema anterior à EstruturaFicha (a soma
+	// é feita uma vez, na primeira consulta das estatísticas)
+	dividaTotal *float64
+	muDivida    sync.Mutex
+	cnaes       []nivelCnae // subclasses da Receita seguidas da hierarquia do IBGE
+	cnaeDesc    map[int]string
+	subclasses  []int // códigos de 7 dígitos, para expandir prefixos
+	municipios  []municipio
+	munPorCod   map[int]*municipio
+	naturezas   []ItemNatureza
+	natDesc     map[int]string
+	ufs         []ItemUF
+	faixaUF     map[string]faixa
+	faixaMun    map[int]faixa
 }
 
 // Servico consulta um esquema de serviço (prospec ou prospec_amostra).
@@ -153,11 +231,21 @@ func (s *Servico) carregarCatalogo(ctx context.Context) (*catalogo, error) {
 	var atualizada time.Time
 	// referencia_regimes e estrutura não existem na meta de esquemas antigos
 	if err := s.pool.QueryRow(ctx, fmt.Sprintf(`SELECT versao, referencia_cnpj, referencia_pgfn, empresas, socios, devedores, atualizada_em, amostra, ufs,
-       coalesce(to_jsonb(m)->>'referencia_regimes', ''), coalesce((to_jsonb(m)->>'estrutura')::int, 1)
+       coalesce(to_jsonb(m)->>'referencia_regimes', ''), coalesce((to_jsonb(m)->>'estrutura')::int, 1),
+       (to_jsonb(m)->>'divida_total')::float8
 FROM %s.meta m LIMIT 1`, e)).
 		Scan(&c.base.Versao, &c.base.ReferenciaCNPJ, &c.base.ReferenciaPGFN, &c.base.Empresas, &c.base.Socios, &c.base.Devedores, &atualizada, &c.base.Amostra, &c.base.UFs,
-			&c.base.ReferenciaRegimes, &c.estrutura); err != nil {
+			&c.base.ReferenciaRegimes, &c.estrutura, &c.dividaTotal); err != nil {
 		return nil, err
+	}
+	if c.estrutura >= carga.EstruturaFicha {
+		linhas, err := s.pool.Query(ctx, fmt.Sprintf(`SELECT referencia FROM %s.divida_trimestre ORDER BY referencia`, e))
+		if err != nil {
+			return nil, err
+		}
+		if c.trimestres, err = pgx.CollectRows(linhas, pgx.RowTo[string]); err != nil {
+			return nil, err
+		}
 	}
 	c.base.Pronta, c.base.AtualizadaEm = true, &atualizada
 	if c.base.UFs == nil {
@@ -281,14 +369,22 @@ func listaDeCodigos(v string) map[string]bool {
 	for _, p := range strings.Split(v, ",") {
 		if d := texto.SoDigitos(p); d != "" && len(m) < 200 {
 			m[d] = true
+		} else if s, ok := secaoPorLetra(p); ok && len(m) < 200 {
+			m[s.letra] = true // seção (letra)
 		}
 	}
 	return m
 }
 
+func itemCnae(n nivelCnae) ItemCnae {
+	return ItemCnae{Codigo: n.codigo, Descricao: n.descricao, Nivel: n.nivel, Prefixo: n.codigo}
+}
+
 // CatalogoCnaes busca por texto sem acento ou por prefixo de código, em
-// qualquer nível (divisão, grupo, classe, subclasse). codigos casa código
-// exato em qualquer nível (para rotular um segmento salvo).
+// qualquer nível (seção, divisão, grupo, classe, subclasse). A letra de uma
+// seção ("G", "seção G") devolve a seção e as divisões dela. codigos casa
+// código exato em qualquer nível, inclusive a letra da seção (para rotular
+// um segmento salvo).
 func (s *Servico) CatalogoCnaes(ctx context.Context, q, nivel, codigos string, lim int) ([]ItemCnae, error) {
 	c, err := s.catalogoAtual(ctx)
 	if err != nil {
@@ -299,7 +395,7 @@ func (s *Servico) CatalogoCnaes(ctx context.Context, q, nivel, codigos string, l
 		quais := listaDeCodigos(codigos)
 		for _, n := range c.cnaes {
 			if quais[n.codigo] && (nivel == "" || nivel == n.nivel) {
-				itens = append(itens, ItemCnae{Codigo: n.codigo, Descricao: n.descricao, Nivel: n.nivel})
+				itens = append(itens, itemCnae(n))
 			}
 		}
 		return itens, nil
@@ -310,10 +406,18 @@ func (s *Servico) CatalogoCnaes(ctx context.Context, q, nivel, codigos string, l
 	if d := texto.SoDigitos(q); d != "" && strings.Trim(q, "0123456789.-/ ") == "" {
 		prefixo, termo = d, ""
 	}
-	ordem := map[string]int{"divisao": 0, "grupo": 1, "classe": 2, "subclasse": 3}
+	secao, porSecao := letraDaSecao(q)
+	ordem := map[string]int{"secao": 0, "divisao": 1, "grupo": 2, "classe": 3, "subclasse": 4}
 	var achados []nivelCnae
 	for _, n := range c.cnaes {
 		if nivel != "" && nivel != n.nivel {
+			continue
+		}
+		if porSecao {
+			// a seção e as divisões dela
+			if (n.nivel == "secao" && n.codigo == secao.letra) || (n.nivel == "divisao" && divisaoNaSecao(n.codigo, secao)) {
+				achados = append(achados, n)
+			}
 			continue
 		}
 		if prefixo != "" && !strings.HasPrefix(n.codigo, prefixo) {
@@ -332,7 +436,7 @@ func (s *Servico) CatalogoCnaes(ctx context.Context, q, nivel, codigos string, l
 		return achados[i].codigo < achados[j].codigo
 	})
 	for _, n := range achados[:min(len(achados), lim)] {
-		itens = append(itens, ItemCnae{Codigo: n.codigo, Descricao: n.descricao, Nivel: n.nivel})
+		itens = append(itens, itemCnae(n))
 	}
 	return itens, nil
 }

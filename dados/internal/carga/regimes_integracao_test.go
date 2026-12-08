@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -108,8 +109,8 @@ func TestCicloDosRegimesTributarios(t *testing.T) {
 	if !strings.HasPrefix(refRegimes, "2026-11-16.") {
 		t.Fatalf("referência dos regimes = %q", refRegimes)
 	}
-	// uma linha por raiz: o ano mais novo, empate pelo menor código; SCP fora
-	if r := consultar[string](t, pool, `SELECT string_agg(cnpj_basico || ':' || ano || ':' || regime, ' ' ORDER BY cnpj_basico) FROM regime.regime`); r != "00000001:2014:5 00000002:2024:4 00000003:2024:7 00000005:2023:4" {
+	// uma linha por raiz e ano (histórico), empate no ano pelo menor código; SCP fora
+	if r := consultar[string](t, pool, `SELECT string_agg(cnpj_basico || ':' || ano || ':' || regime, ' ' ORDER BY cnpj_basico, ano) FROM regime.regime`); r != "00000001:2014:5 00000002:2021:6 00000002:2022:5 00000002:2024:4 00000003:2024:7 00000005:2023:4" {
 		t.Fatalf("regime.regime = %s", r)
 	}
 	if f.gets["/regimes/dicionario-lucro-real.csv"] != 0 {
@@ -127,7 +128,7 @@ func TestCicloDosRegimesTributarios(t *testing.T) {
 	if r := regimesDaBusca(t, ctx, url); r != esperado {
 		t.Fatalf("regimes na busca:\n%s\nesperado:\n%s", r, esperado)
 	}
-	if m := consultar[string](t, pool, `SELECT referencia_regimes || '|' || estrutura FROM prospec.meta`); m != refRegimes+"|2" {
+	if m := consultar[string](t, pool, `SELECT referencia_regimes || '|' || estrutura FROM prospec.meta`); m != refRegimes+"|"+strconv.Itoa(EstruturaServico) {
 		t.Fatalf("meta = %s", m)
 	}
 	if existe := consultar[bool](t, pool, `SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'carga')`); existe {
@@ -154,7 +155,7 @@ func TestCicloDosRegimesTributarios(t *testing.T) {
 	if err := s.Executar(ctx, FonteTudo); err != nil {
 		t.Fatalf("reconstrução: %v", err)
 	}
-	if m := consultar[string](t, pool, `SELECT referencia_cnpj || '|' || estrutura FROM prospec.meta`); m != "2026-11|2" {
+	if m := consultar[string](t, pool, `SELECT referencia_cnpj || '|' || estrutura FROM prospec.meta`); m != "2026-11|"+strconv.Itoa(EstruturaServico) {
 		t.Fatalf("meta depois da reconstrução = %s", m)
 	}
 	if consultar[string](t, pool, `SELECT versao FROM prospec.meta`) == versao {
@@ -213,5 +214,36 @@ func TestCicloDosRegimesTributarios(t *testing.T) {
 	}
 	if sobras, _ := os.ReadDir(dir); len(sobras) != 0 {
 		t.Fatalf("zips deveriam ter sido apagados: %v", sobras)
+	}
+	// histórico por ano na base: todos os anos de cada raiz ativa
+	if r := consultar[string](t, pool, `SELECT string_agg(cnpj_basico || ':' || ano || ':' || regime, ' ' ORDER BY cnpj_basico, ano) FROM prospec.regime_ano`); r != "00000001:2014:5 00000002:2021:6 00000002:2022:5 00000002:2024:4 00000005:2023:4 00000005:2025:5" {
+		t.Fatalf("prospec.regime_ano = %s", r)
+	}
+
+	// 6. regimes gravados pela versão anterior (só o ano mais recente, sem a
+	// marca de histórico): a mesma publicação é baixada de novo e a base é
+	// reconstruída com o histórico, sem baixar o CNPJ
+	if _, err := pool.Exec(ctx, `UPDATE regime.meta SET historico = false; DELETE FROM regime.regime r WHERE ano < (SELECT max(ano) FROM regime.regime x WHERE x.cnpj_basico = r.cnpj_basico)`); err != nil {
+		t.Fatal(err)
+	}
+	getsReal := f.gets["/regimes/entidades-lucro-real.zip"]
+	if err := s.Executar(ctx, FonteRegimes); err != nil {
+		t.Fatalf("regimes sem histórico: %v", err)
+	}
+	if f.gets["/regimes/entidades-lucro-real.zip"] != getsReal+1 || f.gets["/cnpj/2026-12/Empresas0.zip"] != getsEmpresas {
+		t.Fatalf("esperado baixar de novo só os regimes: %v", f.gets)
+	}
+	if r := consultar[string](t, pool, `SELECT referencia || '|' || historico FROM regime.meta`); r != novaRef+"|true" {
+		t.Fatalf("regime.meta depois de refazer o histórico = %s", r)
+	}
+	if n := consultar[int](t, pool, `SELECT count(*) FROM prospec.regime_ano WHERE cnpj_basico = '00000002'`); n != 3 {
+		t.Fatalf("anos da raiz 2 depois de refazer o histórico = %d", n)
+	}
+	// com o histórico em dia, a mesma publicação não é baixada de novo
+	if err := s.Executar(ctx, FonteRegimes); err != nil {
+		t.Fatal(err)
+	}
+	if f.gets["/regimes/entidades-lucro-real.zip"] != getsReal+1 {
+		t.Fatalf("a publicação dos regimes não deveria ser baixada de novo: %v", f.gets)
 	}
 }

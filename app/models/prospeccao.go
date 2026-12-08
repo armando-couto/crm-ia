@@ -111,6 +111,15 @@ const (
 	MaxLetrasNumero     = 20
 )
 
+// CNAEPrefixoValido aceita a letra de uma seção do CNAE (A a U, maiúscula:
+// "G" = comércio) ou um prefixo numérico de 2 a 5 dígitos ("45", "4711").
+func CNAEPrefixoValido(p string) bool {
+	if len(p) == 1 {
+		return p[0] >= 'A' && p[0] <= 'U'
+	}
+	return len(p) >= 2 && len(p) <= 5 && strings.Trim(p, "0123456789") == ""
+}
+
 // ProspOrdemValida aceita vazio (vale relevância).
 func ProspOrdemValida(o string) bool { return o == "" || slices.Contains(ProspOrdens, o) }
 
@@ -196,7 +205,7 @@ func (f *ProspFiltros) Normalizar() {
 		f.UFs[i] = strings.ToUpper(strings.TrimSpace(uf))
 	}
 	for i, p := range f.CNAEPrefixos {
-		f.CNAEPrefixos[i] = strings.TrimSpace(p)
+		f.CNAEPrefixos[i] = strings.ToUpper(strings.TrimSpace(p))
 	}
 	f.Nome = strings.TrimSpace(f.Nome)
 	f.Logradouro = espacosSimples(f.Logradouro)
@@ -257,8 +266,8 @@ func (f ProspFiltros) Validar() error {
 		return fmt.Errorf("para filtrar por nome, sócio, rua, bairro ou CEP, escolha também uma cidade, um raio ou um CNAE")
 	}
 	for _, p := range f.CNAEPrefixos {
-		if len(p) < 2 || len(p) > 5 || strings.Trim(p, "0123456789") != "" {
-			return fmt.Errorf("prefixo de CNAE inválido: %s", p)
+		if !CNAEPrefixoValido(p) {
+			return fmt.Errorf("prefixo de CNAE inválido: %s (use a seção, de A a U, ou de 2 a 5 dígitos)", p)
 		}
 	}
 	for _, uf := range f.UFs {
@@ -362,6 +371,9 @@ type ProspSocio struct {
 	Tipo          string  `json:"tipo"` // pf | pj | estrangeiro
 	Documento     string  `json:"documento"`
 	Representante string  `json:"representante,omitempty"`
+	// FaixaEtaria: faixa de idade informada pela Receita, já como texto
+	// ("41 a 50 anos"); nula quando a Receita não informa.
+	FaixaEtaria *string `json:"faixa_etaria"`
 }
 
 // ProspDivida é o resumo da dívida ativa (PGFN) do CNPJ.
@@ -423,6 +435,68 @@ type ProspEmpresa struct {
 	// Regime: um de ProspRegimes ou nulo (ficha gravada antes do campo, ou
 	// base sem a informação).
 	Regime *string `json:"regime"`
+	// Datas de entrada e saída do Simples e do MEI (arquivo do Simples).
+	SimplesOpcao    *string `json:"simples_opcao"`
+	SimplesExclusao *string `json:"simples_exclusao"`
+	MEIOpcao        *string `json:"mei_opcao"`
+	MEIExclusao     *string `json:"mei_exclusao"`
+	// RegimesHistorico: todos os anos declarados pela raiz nos "Regimes
+	// Tributários" da Receita, do mais antigo ao mais recente.
+	RegimesHistorico []ProspRegimeAno `json:"regimes_historico"`
+	// DividasHistorico: dívida ativa por trimestre da PGFN carregado.
+	DividasHistorico []ProspDividaTrimestre `json:"dividas_historico"`
+	// Filiais: estabelecimentos ativos da mesma raiz (no máximo 50; a matriz
+	// também aparece, marcada). FiliaisTotal é o total da raiz.
+	Filiais      []ProspFilial `json:"filiais"`
+	FiliaisTotal int           `json:"filiais_total"`
+}
+
+// ProspRegimeAno é o regime declarado pela raiz do CNPJ num ano.
+type ProspRegimeAno struct {
+	Ano    int    `json:"ano"`
+	Regime string `json:"regime"`
+}
+
+// ProspDividaTrimestre é o retrato da dívida ativa num trimestre da PGFN.
+type ProspDividaTrimestre struct {
+	Referencia string  `json:"referencia"` // "2026-T3"
+	Total      float64 `json:"total"`
+	Inscricoes int     `json:"inscricoes"`
+}
+
+// ProspFilial é um estabelecimento ativo da mesma raiz (grupo da empresa).
+type ProspFilial struct {
+	CNPJ         string   `json:"cnpj"`
+	NomeFantasia *string  `json:"nome_fantasia"`
+	Abertura     *string  `json:"abertura"`
+	Municipio    string   `json:"municipio"`
+	UF           string   `json:"uf"`
+	Matriz       bool     `json:"matriz"`
+	Situacao     string   `json:"situacao"` // "ativa": a base só tem ativas
+	DividaTotal  *float64 `json:"divida_total"`
+}
+
+// CompletarColecoes troca coleções nulas por vazias, para a ficha sair com
+// listas ([]) mesmo quando veio de uma versão da base sem os campos.
+func (e *ProspEmpresa) CompletarColecoes() {
+	if e.CNAEsSecundarios == nil {
+		e.CNAEsSecundarios = []ProspCodigoDescricao{}
+	}
+	if e.Telefones == nil {
+		e.Telefones = []ProspTelefone{}
+	}
+	if e.Socios == nil {
+		e.Socios = []ProspSocio{}
+	}
+	if e.RegimesHistorico == nil {
+		e.RegimesHistorico = []ProspRegimeAno{}
+	}
+	if e.DividasHistorico == nil {
+		e.DividasHistorico = []ProspDividaTrimestre{}
+	}
+	if e.Filiais == nil {
+		e.Filiais = []ProspFilial{}
+	}
 }
 
 // ProspEmpresaPrevia é a linha da prévia gratuita: sem contato e sem sócios.
@@ -484,9 +558,33 @@ type ProspContagem struct {
 }
 
 type ProspContagemParciais struct {
-	ComCelular *int `json:"com_celular"`
-	ComEmail   *int `json:"com_email"`
-	ComDivida  *int `json:"com_divida"`
+	ComCelular          *int `json:"com_celular"`
+	ComEmail            *int `json:"com_email"`
+	ComDivida           *int `json:"com_divida"`
+	ComFixo             *int `json:"com_fixo"`
+	ComEmailCorporativo *int `json:"com_email_corporativo"`
+	ComEmailPessoal     *int `json:"com_email_pessoal"`
+}
+
+// ProspEstatisticas são os números da base pública para a tela inicial da
+// prospecção (GET /prospeccao/estatisticas). Variacao: percentual contra a
+// versão anterior da base; nulo quando não se sabe.
+type ProspEstatisticas struct {
+	EmpresasAtivas    int64                     `json:"empresas_ativas"`
+	Socios            int64                     `json:"socios"`
+	EmpresasComDivida int64                     `json:"empresas_com_divida"`
+	DividaTotal       float64                   `json:"divida_total"`
+	ReferenciaCNPJ    *string                   `json:"referencia_cnpj"`
+	ReferenciaPGFN    *string                   `json:"referencia_pgfn"`
+	ReferenciaRegimes *string                   `json:"referencia_regimes"`
+	AtualizadaEm      *string                   `json:"atualizada_em"`
+	Variacao          ProspEstatisticasVariacao `json:"variacao"`
+}
+
+type ProspEstatisticasVariacao struct {
+	EmpresasAtivas    *float64 `json:"empresas_ativas"`
+	Socios            *float64 `json:"socios"`
+	EmpresasComDivida *float64 `json:"empresas_com_divida"`
 }
 
 // ProspCota é a cota mensal de leads do plano.

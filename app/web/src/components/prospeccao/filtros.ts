@@ -421,6 +421,7 @@ export interface RotulosCatalogo {
 }
 
 export function nivelPeloCodigo(codigo: string): CatalogoCnae['nivel'] {
+  if (/^[A-Za-z]$/.test(codigo)) return 'secao'
   if (codigo.length <= 2) return 'divisao'
   if (codigo.length === 3) return 'grupo'
   if (codigo.length <= 5) return 'classe'
@@ -552,6 +553,7 @@ export function lotes<T>(lista: T[], tamanho = 200): T[][] {
 /** Código de CNAE como o vendedor conhece: 5611-2/01, 56.11-2, 56.1, 56. */
 export function formatarCnae(codigo: string | number): string {
   const c = String(codigo)
+  if (/^[A-Za-z]$/.test(c)) return `Seção ${c.toUpperCase()}`
   if (c.length === 7) return `${c.slice(0, 4)}-${c[4]}/${c.slice(5)}`
   if (c.length === 5) return `${c.slice(0, 2)}.${c.slice(2, 4)}-${c[4]}`
   if (c.length === 4) return `${c.slice(0, 2)}.${c.slice(2)}`

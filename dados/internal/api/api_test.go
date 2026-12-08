@@ -219,12 +219,14 @@ func TestFluxoDeBuscaPelaAPI(t *testing.T) {
 	}
 	ficha := det["itens"].([]any)[0].(map[string]any)
 	for _, chave := range []string{"cnpj", "matriz", "razao_social", "nome_fantasia", "natureza", "pessoa_fisica", "porte", "capital", "abertura", "situacao", "situacao_desde",
-		"simples", "mei", "cnae", "cnaes_secundarios", "endereco", "telefones", "email", "email_tipo", "socios", "divida", "qualidade", "referencia", "regime"} {
+		"simples", "mei", "cnae", "cnaes_secundarios", "endereco", "telefones", "email", "email_tipo", "socios", "divida", "qualidade", "referencia", "regime",
+		"simples_opcao", "simples_exclusao", "mei_opcao", "mei_exclusao", "regimes_historico", "dividas_historico", "filiais", "filiais_total"} {
 		if _, ok := ficha[chave]; !ok {
 			t.Errorf("falta %q na ficha", chave)
 		}
 	}
-	if len(ficha) != 24 || len(ficha["telefones"].([]any)) == 0 || ficha["regime"] == nil {
+	if len(ficha) != 32 || len(ficha["telefones"].([]any)) == 0 || ficha["regime"] == nil || len(ficha["filiais"].([]any)) == 0 ||
+		len(ficha["dividas_historico"].([]any)) != 4 || ficha["filiais_total"].(float64) < 1 {
 		t.Errorf("ficha fora do contrato: %v", ficha)
 	}
 	status, uma := chamar(t, srv, "GET", "/v1/empresas/"+cnpjs[0], tokenTeste, nil)
@@ -281,7 +283,7 @@ func TestErrosDaBusca(t *testing.T) {
 			t.Errorf("%s %v: %d %v, esperado %d com %q", c.caminho, c.corpo, status, r, c.status, c.trecho)
 		}
 	}
-	if status, r := chamar(t, srv, "GET", "/v1/catalogos/cnaes?nivel=secao", tokenTeste, nil); status != 422 {
+	if status, r := chamar(t, srv, "GET", "/v1/catalogos/cnaes?nivel=setor", tokenTeste, nil); status != 422 {
 		t.Errorf("nível inválido: %d %v", status, r)
 	}
 }

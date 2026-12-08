@@ -21,6 +21,7 @@ import (
 // Buscador é o que a API usa da busca.
 type Buscador interface {
 	Situacao(ctx context.Context) (busca.Base, error)
+	Estatisticas(ctx context.Context) (busca.Estatisticas, error)
 	CatalogoCnaes(ctx context.Context, q, nivel, codigos string, limite int) ([]busca.ItemCnae, error)
 	CatalogoMunicipios(ctx context.Context, uf, q, codigos string, limite int) ([]busca.ItemMunicipio, error)
 	CatalogoNaturezas(ctx context.Context) ([]busca.ItemNatureza, error)
@@ -54,6 +55,7 @@ func (a *API) Rotas() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /saude", a.saude)
 	mux.HandleFunc("GET /v1/situacao", a.autenticar(a.situacao))
+	mux.HandleFunc("GET /v1/estatisticas", a.autenticar(a.estatisticas))
 	mux.HandleFunc("GET /v1/catalogos/cnaes", a.autenticar(a.catalogoCnaes))
 	mux.HandleFunc("GET /v1/catalogos/municipios", a.autenticar(a.catalogoMunicipios))
 	mux.HandleFunc("GET /v1/catalogos/naturezas", a.autenticar(a.catalogoNaturezas))
@@ -166,13 +168,24 @@ func (a *API) situacao(w http.ResponseWriter, r *http.Request) {
 	responder(w, http.StatusOK, situacaoResposta{Base: base, Carga: estado})
 }
 
+// estatisticas responde os números da base em uso e a variação contra a
+// anterior (tela inicial do gerador de listas).
+func (a *API) estatisticas(w http.ResponseWriter, r *http.Request) {
+	e, err := a.busca.Estatisticas(r.Context())
+	if err != nil {
+		falha(w, r, err)
+		return
+	}
+	responder(w, http.StatusOK, e)
+}
+
 func (a *API) catalogoCnaes(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	nivel := strings.TrimSpace(q.Get("nivel"))
 	switch nivel {
-	case "", "divisao", "grupo", "classe", "subclasse":
+	case "", "secao", "divisao", "grupo", "classe", "subclasse":
 	default:
-		erro(w, http.StatusUnprocessableEntity, "nivel deve ser divisao, grupo, classe ou subclasse")
+		erro(w, http.StatusUnprocessableEntity, "nivel deve ser secao, divisao, grupo, classe ou subclasse")
 		return
 	}
 	itens, err := a.busca.CatalogoCnaes(r.Context(), q.Get("q"), nivel, q.Get("codigos"), inteiro(q.Get("limite")))

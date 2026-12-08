@@ -305,7 +305,7 @@ func (e *execucao) rodar(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	regimesCarregada, err := e.referenciaRegimesCarregada(ctx)
+	regimesCarregada, regimesComHistorico, err := e.referenciaRegimesCarregada(ctx)
 	if err != nil {
 		return err
 	}
@@ -332,7 +332,9 @@ func (e *execucao) rodar(ctx context.Context) error {
 			}
 			slog.Warn("regimes tributários indisponíveis", "erro", err)
 			e.avisos = append(e.avisos, "regimes tributários indisponíveis: "+err.Error())
-		case ref != "" && ref != regimesCarregada:
+		case ref != "" && (ref != regimesCarregada || !regimesComHistorico):
+			// regimes gravados pela versão anterior (só o ano mais recente):
+			// a mesma publicação é baixada de novo para formar o histórico
 			e.refRegimes, arquivosRegimes = ref, arquivos
 		}
 	}
@@ -954,6 +956,10 @@ func (e *execucao) carregarPGFN(ctx context.Context, remotos []ArquivoRemoto) er
 		_, _ = e.conn.Exec(context.WithoutCancel(ctx), `ROLLBACK`)
 		return err
 	}
+	// retrato do trimestre no histórico da dívida (pgfn.historico)
+	if err := GuardarHistoricoPGFN(ctx, e.conn); err != nil {
+		return err
+	}
 	if _, err := e.pool.Exec(ctx, `TRUNCATE carga.pgfn`); err != nil {
 		return err
 	}
@@ -977,17 +983,31 @@ func (e *execucao) construirETrocar(ctx context.Context, atual metaAtual, esquem
 	if esquemaCarga != "" {
 		refCNPJ, ufs = e.refCNPJ, e.s.cfg.UFs
 	}
-	divida := ""
+	divida, historico, trimestres := "", "", ""
 	if refPGFN != "" {
 		divida = "pgfn.divida"
+		// a dívida em uso antes desta versão ainda não tem retrato no histórico
+		if err := GuardarHistoricoPGFN(ctx, e.conn); err != nil {
+			return err
+		}
+		var err error
+		if historico, trimestres, err = historicoPGFN(ctx, e.conn); err != nil {
+			return err
+		}
 	}
 	regimes := ""
 	if refRegimes != "" {
 		regimes = EsquemaRegimes + ".regime"
 	}
+	// a base em uso entra no registro antes de ser trocada (a construída por
+	// uma versão anterior não foi registrada): é a "anterior" da variação
+	if err := RegistrarBase(ctx, e.conn, EsquemaServico); err != nil {
+		slog.Warn("não foi possível registrar os números da base em uso", "erro", err)
+	}
 	e.situacao(ctx, "construindo", "preparando", 76)
 	err := Construir(ctx, e.conn, Construcao{
 		Destino: EsquemaServico, Carga: esquemaCarga, Divida: divida, Regimes: regimes,
+		DividaHistorico: historico, DividaTrimestres: trimestres,
 		Versao:         NovaVersao(refCNPJ, refPGFN),
 		ReferenciaCNPJ: refCNPJ, ReferenciaPGFN: refPGFN, ReferenciaRegimes: refRegimes, UFs: ufs,
 		Estatisticas: e.estatisticas(),
@@ -1001,6 +1021,9 @@ func (e *execucao) construirETrocar(ctx context.Context, atual metaAtual, esquem
 	e.situacao(ctx, "construindo", "trocando a base", 98)
 	if err := Trocar(ctx, e.conn, EsquemaServico); err != nil {
 		return err
+	}
+	if err := RegistrarBase(ctx, e.conn, EsquemaServico); err != nil {
+		slog.Warn("não foi possível registrar os números da base nova", "erro", err)
 	}
 	e.situacao(ctx, "construindo", "aquecendo", 99)
 	Aquecer(ctx, e.conn, EsquemaServico)

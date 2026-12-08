@@ -24,12 +24,22 @@ const (
 	EsquemaPGFN    = "pgfn"
 )
 
-// EstruturaServico é a versão da estrutura do esquema de serviço, gravada na
-// meta. 2: regime tributário, telefone fixo, e-mail pessoal e as ordens por
-// razão social e município na tabela de busca. Esquema mais antigo é
-// reconstruído a partir da própria base_ativa na próxima conferência das
-// fontes, e enquanto isso a busca recusa os filtros novos.
-const EstruturaServico = 2
+// Versões da estrutura do esquema de serviço, gravada na meta. Esquema mais
+// antigo que EstruturaServico é reconstruído a partir da própria base_ativa
+// na próxima conferência das fontes; enquanto isso a busca recusa o que ele
+// não tem.
+const (
+	// EstruturaFiltros (2): regime tributário, telefone fixo, e-mail pessoal
+	// e as ordens por razão social e município na tabela de busca.
+	EstruturaFiltros = 2
+	// EstruturaFicha (3): datas do MEI, faixa etária dos sócios, histórico
+	// dos regimes por ano (regime_ano), histórico da dívida por trimestre
+	// (divida_hist, divida_trimestre), total da dívida na meta e e-mail
+	// pessoal como sinal dos cubos.
+	EstruturaFicha = 3
+	// EstruturaServico é a estrutura que esta versão constrói.
+	EstruturaServico = EstruturaFicha
+)
 
 // CriarTabelasDeCarga cria (se faltarem) as tabelas de carga do esquema:
 // UNLOGGED, tudo text, sem chave. A coluna arq diz de que arquivo veio cada
@@ -97,8 +107,14 @@ type Construcao struct {
 	Carga string
 	// Divida é a tabela (com esquema) da dívida por CNPJ; vazio = sem dívida.
 	Divida string
+	// DividaHistorico é a tabela (com esquema) dos retratos da dívida por
+	// trimestre (referencia, cnpj, total, inscricoes) e DividaTrimestres a dos
+	// trimestres guardados (referencia). Vazias com Divida informada = só o
+	// trimestre de ReferenciaPGFN, tirado da própria Divida.
+	DividaHistorico, DividaTrimestres string
 	// Regimes é a tabela (com esquema) do regime tributário por raiz de CNPJ
-	// (cnpj_basico, ano, regime); vazio = sem os regimes declarados na ECF.
+	// (cnpj_basico, ano, regime), com um ou vários anos por raiz; vazio = sem
+	// os regimes declarados na ECF.
 	Regimes string
 
 	Versao         string
@@ -115,7 +131,7 @@ type Construcao struct {
 
 // Sinais que entram como chave dos índices de cobertura e dos cubos, nesta
 // ordem. São as colunas que a contagem exata sabe responder sem ler a tabela.
-const sinais = "pf, porte, mei, simples, tem_celular, tem_fone, tem_fixo, tem_divida, tem_email, matriz"
+const sinais = "pf, porte, mei, simples, tem_celular, tem_fone, tem_fixo, tem_divida, tem_email, email_pessoal, matriz"
 
 // Construir monta o esquema Destino_novo ao lado do que está em uso e faz
 // VACUUM (ANALYZE) em tudo. Não troca: isso é com Trocar.
@@ -167,7 +183,8 @@ SELECT email FROM %[2]s.estabelecimentos WHERE email IS NOT NULL GROUP BY email 
 		if err := executar(ctx, db,
 			fmt.Sprintf(`CREATE TABLE %[1]s.socio AS
 SELECT s.cnpj_basico, coalesce(s.nome, '') AS nome, coalesce(q.descricao, '') AS qualificacao, s.desde::date AS desde,
-       s.tipo, coalesce(s.documento, '') AS documento, coalesce(s.representante, '') AS representante
+       s.tipo, coalesce(s.documento, '') AS documento, coalesce(s.representante, '') AS representante,
+       s.faixa_etaria::smallint AS faixa_etaria
 FROM %[2]s.socios s
 LEFT JOIN %[2]s.qualificacoes q ON q.codigo = s.qualificacao
 WHERE s.cnpj_basico IN (SELECT cnpj_basico FROM %[1]s.base_ativa)
@@ -189,8 +206,11 @@ JOIN (SELECT municipio, min(uf) AS uf, count(*)::int AS empresas FROM %[1]s.base
 			fmt.Sprintf(`CREATE TABLE %s.base_ativa AS SELECT * FROM %s.base_ativa ORDER BY id`, n, a),
 			// base construída por uma versão anterior: as colunas novas entram nulas
 			// (o regime cai no Simples atual ou "fora do Simples")
-			fmt.Sprintf(`ALTER TABLE %s.base_ativa ADD COLUMN IF NOT EXISTS simples_excluido boolean, ADD COLUMN IF NOT EXISTS simples_opcao date, ADD COLUMN IF NOT EXISTS simples_exclusao date`, n),
+			fmt.Sprintf(`ALTER TABLE %s.base_ativa ADD COLUMN IF NOT EXISTS simples_excluido boolean, ADD COLUMN IF NOT EXISTS simples_opcao date, ADD COLUMN IF NOT EXISTS simples_exclusao date,
+  ADD COLUMN IF NOT EXISTS mei_opcao date, ADD COLUMN IF NOT EXISTS mei_exclusao date`, n),
 			fmt.Sprintf(`CREATE TABLE %s.socio AS SELECT * FROM %s.socio ORDER BY cnpj_basico, nome`, n, a),
+			// a faixa etária só chega com o próximo mês do CNPJ
+			fmt.Sprintf(`ALTER TABLE %s.socio ADD COLUMN IF NOT EXISTS faixa_etaria smallint`, n),
 			fmt.Sprintf(`CREATE TABLE %s.cnae AS SELECT * FROM %s.cnae`, n, a),
 			fmt.Sprintf(`CREATE TABLE %s.natureza AS SELECT * FROM %s.natureza`, n, a),
 			fmt.Sprintf(`CREATE TABLE %s.municipio AS SELECT * FROM %s.municipio`, n, a),
@@ -206,20 +226,50 @@ JOIN (SELECT municipio, min(uf) AS uf, count(*)::int AS empresas FROM %[1]s.base
 		divida = fmt.Sprintf(`SELECT d.cnpj, d.total, d.inscricoes, d.em_cobranca, d.regular, d.geral, d.previdenciaria, d.fgts, d.ajuizada, d.mais_antiga
 FROM %s d JOIN %s.base_ativa b ON b.cnpj = d.cnpj ORDER BY b.id`, c.Divida, n)
 	}
+	historico, trimestres := `SELECT NULL::text AS referencia, NULL::text AS cnpj, NULL::numeric(18,2) AS total, NULL::int AS inscricoes WHERE false`,
+		`SELECT NULL::text AS referencia WHERE false`
+	switch {
+	case c.DividaHistorico != "" && c.DividaTrimestres != "":
+		historico = fmt.Sprintf(`SELECT referencia, cnpj, total, inscricoes FROM %s`, c.DividaHistorico)
+		trimestres = fmt.Sprintf(`SELECT referencia FROM %s`, c.DividaTrimestres)
+	case c.Divida != "" && c.ReferenciaPGFN != "":
+		ref := "'" + strings.ReplaceAll(c.ReferenciaPGFN, "'", "''") + "'"
+		historico = fmt.Sprintf(`SELECT %s::text AS referencia, cnpj, total, inscricoes FROM %s`, ref, c.Divida)
+		trimestres = fmt.Sprintf(`SELECT %s::text AS referencia`, ref)
+	}
 	if err := executar(ctx, db,
 		fmt.Sprintf(`ALTER TABLE %s.base_ativa ADD PRIMARY KEY (id) WITH (fillfactor = 100)`, n),
 		fmt.Sprintf(`CREATE UNIQUE INDEX base_ativa_cnpj ON %s.base_ativa (cnpj) WITH (fillfactor = 100)`, n),
 		fmt.Sprintf(`CREATE TABLE %s.divida AS %s`, n, divida),
 		fmt.Sprintf(`ALTER TABLE %s.divida ADD PRIMARY KEY (cnpj)`, n),
+		// histórico da dívida por trimestre, só dos estabelecimentos da base
+		fmt.Sprintf(`CREATE TABLE %[1]s.divida_hist AS
+SELECT h.cnpj, h.referencia, h.total::numeric(18,2) AS total, h.inscricoes::int AS inscricoes
+FROM (%[2]s) h JOIN %[1]s.base_ativa b ON b.cnpj = h.cnpj ORDER BY h.cnpj, h.referencia`, n, historico),
+		fmt.Sprintf(`ALTER TABLE %s.divida_hist ADD PRIMARY KEY (cnpj, referencia)`, n),
+		fmt.Sprintf(`CREATE TABLE %s.divida_trimestre AS SELECT DISTINCT referencia FROM (%s) t WHERE referencia IS NOT NULL ORDER BY referencia`, n, trimestres),
+	); err != nil {
+		return err
+	}
+
+	etapa("regimes tributários por ano", 55)
+	regimes := `SELECT NULL::text AS cnpj_basico, NULL::smallint AS ano, NULL::smallint AS regime WHERE false`
+	if c.Regimes != "" {
+		regimes = fmt.Sprintf(`SELECT cnpj_basico, ano, regime FROM %s`, c.Regimes)
+	}
+	if err := executar(ctx, db,
+		// um regime por raiz e ano (a tabela de origem pode ter só o ano mais
+		// recente, se foi gravada pela versão anterior)
+		fmt.Sprintf(`CREATE TABLE %[1]s.regime_ano AS
+SELECT DISTINCT ON (r.cnpj_basico, r.ano) r.cnpj_basico, r.ano::smallint AS ano, r.regime::smallint AS regime
+FROM (%[2]s) r WHERE r.cnpj_basico IN (SELECT cnpj_basico FROM %[1]s.base_ativa)
+ORDER BY r.cnpj_basico, r.ano, r.regime`, n, regimes),
+		fmt.Sprintf(`ALTER TABLE %s.regime_ano ADD PRIMARY KEY (cnpj_basico, ano)`, n),
 	); err != nil {
 		return err
 	}
 
 	etapa("tabela de busca", 58)
-	regimes := `SELECT NULL::text AS cnpj_basico, NULL::smallint AS ano, NULL::smallint AS regime WHERE false`
-	if c.Regimes != "" {
-		regimes = fmt.Sprintf(`SELECT cnpj_basico, ano, regime FROM %s`, c.Regimes)
-	}
 	if err := executar(ctx, db,
 		// ordem dos municípios pelo nome (ordem "municipio")
 		fmt.Sprintf(`CREATE UNLOGGED TABLE %[1]s.t_mun_ordem AS
@@ -232,17 +282,17 @@ SELECT b.id, b.cnae, b.data_inicio, b.municipio, b.natureza, b.porte, b.matriz, 
        (b.fone1 IS NOT NULL) AS tem_fone, (b.email IS NOT NULL) AS tem_email,
        -- fixo: o indefinido (DDD 11 começando por 4 ou 5) conta como fixo, como na qualidade
        (b.tipo1 IN ('fixo', 'indefinido') OR b.tipo2 IN ('fixo', 'indefinido')) IS TRUE AS tem_fixo,
-       (b.email IS NOT NULL AND split_part(b.email, '@', 2) = ANY(%[3]s)) AS email_pessoal,
+       (b.email IS NOT NULL AND split_part(b.email, '@', 2) = ANY(%[2]s)) AS email_pessoal,
        (d.cnpj IS NOT NULL) AS tem_divida, b.contador, b.qualidade,
        (b.capital * 100)::bigint AS capital, (d.total * 100)::bigint AS divida, b.uf, b.cnaes,
-       %[4]s AS regime,
+       %[3]s AS regime,
        (row_number() OVER (ORDER BY b.nome_busca COLLATE "C", b.id))::int AS razao_ordem,
        mo.ordem AS mun_ordem
 FROM %[1]s.base_ativa b
 LEFT JOIN %[1]s.divida d ON d.cnpj = b.cnpj
-LEFT JOIN (%[2]s) r ON r.cnpj_basico = b.cnpj_basico
+LEFT JOIN (SELECT DISTINCT ON (cnpj_basico) cnpj_basico, ano, regime FROM %[1]s.regime_ano ORDER BY cnpj_basico, ano DESC) r ON r.cnpj_basico = b.cnpj_basico
 LEFT JOIN %[1]s.t_mun_ordem mo ON mo.codigo = b.municipio
-ORDER BY b.id`, n, regimes, listaSQL(texto.ProvedoresGratuitos()), sqlRegime),
+ORDER BY b.id`, n, listaSQL(texto.ProvedoresGratuitos()), sqlRegime),
 		fmt.Sprintf(`DROP TABLE %s.t_mun_ordem`, n),
 	); err != nil {
 		return err
@@ -275,7 +325,7 @@ ORDER BY b.id`, n, regimes, listaSQL(texto.ProvedoresGratuitos()), sqlRegime),
 		fmt.Sprintf(`CREATE TABLE %s.meta (versao text NOT NULL, referencia_cnpj text NOT NULL, referencia_pgfn text NOT NULL,
   empresas bigint NOT NULL, socios bigint NOT NULL, devedores bigint NOT NULL, atualizada_em timestamptz NOT NULL,
   amostra boolean NOT NULL, ufs text[] NOT NULL, estatisticas jsonb NOT NULL,
-  referencia_regimes text NOT NULL DEFAULT '', estrutura int NOT NULL DEFAULT 1)`, n),
+  referencia_regimes text NOT NULL DEFAULT '', estrutura int NOT NULL DEFAULT 1, divida_total numeric(20,2))`, n),
 	); err != nil {
 		return err
 	}
@@ -288,7 +338,8 @@ ORDER BY b.id`, n, regimes, listaSQL(texto.ProvedoresGratuitos()), sqlRegime),
 		est = map[string]any{}
 	}
 	if _, err := db.Exec(ctx, fmt.Sprintf(`INSERT INTO %[1]s.meta
-SELECT $1, $2, $3, (SELECT count(*) FROM %[1]s.base_ativa), (SELECT count(*) FROM %[1]s.socio), (SELECT count(*) FROM %[1]s.divida), now(), $4, $5, $6, $7, $8`, n),
+SELECT $1, $2, $3, (SELECT count(*) FROM %[1]s.base_ativa), (SELECT count(*) FROM %[1]s.socio), (SELECT count(*) FROM %[1]s.divida), now(), $4, $5, $6, $7, $8,
+       (SELECT coalesce(sum(total), 0) FROM %[1]s.divida)`, n),
 		c.Versao, c.ReferenciaCNPJ, c.ReferenciaPGFN, c.Amostra, ufs, est, c.ReferenciaRegimes, EstruturaServico); err != nil {
 		return err
 	}
@@ -328,6 +379,7 @@ WITH j AS (
          -- já optou pelo Simples e foi excluído (a linha só existe com opção ou exclusão)
          (s.cnpj_basico IS NOT NULL AND s.simples IS DISTINCT FROM 'S' AND s.exclusao IS NOT NULL) AS simples_excluido,
          s.opcao::date AS simples_opcao, s.exclusao::date AS simples_exclusao,
+         s.mei_opcao::date AS mei_opcao, s.mei_exclusao::date AS mei_exclusao,
          e.tipo_logradouro, e.logradouro, e.numero, e.complemento, e.bairro, e.bairro_busca, e.cep,
          e.uf, e.municipio::smallint AS municipio,
          e.ddd1, e.tel1, e.ddd2, e.tel2,
@@ -367,7 +419,7 @@ SELECT (row_number() OVER (ORDER BY c.uf, c.municipio, c.cnae, c.cnpj))::int AS 
              ELSE least(100, CASE WHEN c.celular_proprio THEN 60 WHEN c.fone_proprio THEN 35 ELSE 0 END
                              + CASE WHEN c.email_proprio THEN 20 ELSE 0 END
                              + CASE WHEN c.fone_proprio AND c.fone2 IS NOT NULL THEN 10 ELSE 0 END) END)::smallint AS qualidade,
-       c.socios_qtd, c.nome_busca, c.simples_excluido, c.simples_opcao, c.simples_exclusao
+       c.socios_qtd, c.nome_busca, c.simples_excluido, c.simples_opcao, c.simples_exclusao, c.mei_opcao, c.mei_exclusao
 FROM c
 ORDER BY c.uf, c.municipio, c.cnae, c.cnpj`
 

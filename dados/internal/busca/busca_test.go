@@ -145,7 +145,7 @@ func TestContagemComTeto(t *testing.T) {
 		t.Fatalf("parciais deveriam ser nulas no teto: %+v", r.Parciais)
 	}
 	j, _ := json.Marshal(r)
-	if !strings.Contains(string(j), `"parciais":{"com_celular":null,"com_email":null,"com_divida":null}`) || !strings.Contains(string(j), `"total_limite_superior"`) {
+	if !strings.Contains(string(j), `"parciais":{"com_celular":null,"com_email":null,"com_divida":null,"com_fixo":null,"com_email_corporativo":null,"com_email_pessoal":null}`) || !strings.Contains(string(j), `"total_limite_superior"`) {
 		t.Fatalf("JSON do teto = %s", j)
 	}
 	// o mesmo tipo de filtro abaixo do teto continua exato

@@ -211,6 +211,13 @@ const routes = [
     meta: { permission: 'prospecting.view' }
   },
   {
+    // Ficha da empresa na base pública (aberta da pesquisa, da lista e da gaveta do item).
+    path: '/prospeccao/empresas/:cnpj',
+    name: 'prospect-company',
+    component: () => import('./views/ProspectCompanyView.vue'),
+    meta: { permission: 'prospecting.view' }
+  },
+  {
     // Caixa de leads; o painel de um lead é endereçável por /leads?lead=<id>.
     path: '/leads',
     name: 'leads',

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net/http"
 	"net/url"
 	"sync"
 	"time"
@@ -86,6 +87,8 @@ var (
 func LimparCachesProspeccao() {
 	cacheCatalogos.limpar()
 	cacheContagens.limpar()
+	cacheEstatisticas.limpar()
+	cacheFichas.limpar()
 	versaoBaseMu.Lock()
 	versaoBaseConhecida = ""
 	versaoBaseMu.Unlock()
@@ -145,4 +148,65 @@ func PlataformaContagemComCache(ctx context.Context, filtros models.ProspFiltros
 		cacheContagens.gravar(chave, b, cacheContagemValidade)
 	}
 	return c, nil
+}
+
+// Validade dos caches da tela inicial e da página da empresa.
+const (
+	cacheEstatisticasValidade = 10 * time.Minute
+	cacheFichaValidade        = 10 * time.Minute
+)
+
+var (
+	cacheEstatisticas cacheTTL
+	cacheFichas       cacheTTL
+)
+
+// PlataformaEstatisticas devolve os números da base (empresas ativas, sócios,
+// empresas com dívida, referências e variação), grátis.
+func PlataformaEstatisticas(ctx context.Context) (*models.ProspEstatisticas, error) {
+	var out models.ProspEstatisticas
+	if err := chamarProspeccao(ctx, http.MethodGet, "/estatisticas", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PlataformaEstatisticasComCache guarda as estatísticas por 10 minutos: mudam
+// só quando a base é trocada e a tela inicial pede a cada visita.
+func PlataformaEstatisticasComCache(ctx context.Context) (*models.ProspEstatisticas, error) {
+	if v, ok := cacheEstatisticas.ler("estatisticas"); ok {
+		var e models.ProspEstatisticas
+		if json.Unmarshal(v, &e) == nil {
+			return &e, nil
+		}
+	}
+	e, err := PlataformaEstatisticas(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if b, err := json.Marshal(e); err == nil {
+		cacheEstatisticas.gravar("estatisticas", b, cacheEstatisticasValidade)
+	}
+	return e, nil
+}
+
+// PlataformaCNPJComCache é PlataformaCNPJ guardando a ficha por 10 minutos:
+// a página da empresa é aberta e reaberta (voltar, imprimir) e cada consulta
+// gasta o limite diário de fichas avulsas do painel.
+func PlataformaCNPJComCache(ctx context.Context, cnpj string) (*models.ProspEmpresa, error) {
+	chave := models.NormalizarCNPJ(cnpj)
+	if v, ok := cacheFichas.ler(chave); ok {
+		var e models.ProspEmpresa
+		if json.Unmarshal(v, &e) == nil {
+			return &e, nil
+		}
+	}
+	e, err := PlataformaCNPJ(ctx, cnpj)
+	if err != nil {
+		return nil, err
+	}
+	if b, err := json.Marshal(e); err == nil {
+		cacheFichas.gravar(chave, b, cacheFichaValidade)
+	}
+	return e, nil
 }

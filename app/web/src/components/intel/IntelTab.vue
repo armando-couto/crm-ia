@@ -9,6 +9,7 @@ import type { Company } from '../../types'
 import type { IntelEmpresa, Perfil, Provedor } from '../../types-intel'
 import ScoreArc from './ScoreArc.vue'
 import SignalChips from './SignalChips.vue'
+import BasePublicaSecoes from './BasePublicaSecoes.vue'
 import { formatarTelefone } from '../../telefone'
 import { papelPessoaLabels } from '../../types-prospeccao'
 import { centavos, dataCurta, enderecoCompleto, formatarCEP, nomeProvedor } from './util'
@@ -534,6 +535,8 @@ async function remover() {
         </table>
       </div>
     </section>
+
+    <BasePublicaSecoes v-if="company.cnpj" :cnpj="company.cnpj" />
   </div>
 </template>
 

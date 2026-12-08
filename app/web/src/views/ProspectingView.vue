@@ -14,13 +14,15 @@ import {
   type CriarListaResposta,
   type Cota,
   type EstadoCarga,
+  type PesquisaRecente,
   type ResumoPlataforma,
   type Segmento
 } from '../types-prospeccao'
 import ProgressBar from '../components/ui/ProgressBar.vue'
 import PlataformaCabecalho from '../components/prospeccao/PlataformaCabecalho.vue'
 import FiltrosForm from '../components/prospeccao/FiltrosForm.vue'
-import PreviaDialog from '../components/prospeccao/PreviaDialog.vue'
+import ProspeccaoInicio from '../components/prospeccao/ProspeccaoInicio.vue'
+import ResultadosPesquisa from '../components/prospeccao/ResultadosPesquisa.vue'
 import GerarListaDialog from '../components/prospeccao/GerarListaDialog.vue'
 import SalvarSegmentoDialog from '../components/prospeccao/SalvarSegmentoDialog.vue'
 import ColarCnpjsDialog from '../components/prospeccao/ColarCnpjsDialog.vue'
@@ -31,14 +33,17 @@ import {
   deFiltros,
   formVazio,
   paraFiltros,
+  resumoFiltros,
   sugerirNome,
   temErros,
   validarFormulario,
   type FormFiltros
 } from '../components/prospeccao/filtros'
+import { carregarPesquisas, juntarPesquisa, registrarPesquisa } from '../components/prospeccao/pesquisasRecentes'
 
-type Aba = 'nova' | 'listas' | 'segmentos'
+type Aba = 'inicio' | 'nova' | 'listas' | 'segmentos'
 const ABAS: { valor: Aba; rotulo: string }[] = [
+  { valor: 'inicio', rotulo: 'Início' },
   { valor: 'nova', rotulo: 'Nova lista' },
   { valor: 'listas', rotulo: 'Listas de prospecção' },
   { valor: 'segmentos', rotulo: 'Segmentos salvos' }
@@ -101,13 +106,13 @@ const rotuloCarga = computed(() => {
 
 function abaDaUrl(): Aba {
   const a = route?.query?.aba
-  return a === 'listas' || a === 'segmentos' ? a : 'nova'
+  return a === 'nova' || a === 'listas' || a === 'segmentos' ? a : 'inicio'
 }
 const aba = ref<Aba>(abaDaUrl())
 watch(aba, (a) => {
   if (!router || !route) return
-  if ((route.query?.aba ?? 'nova') === a) return
-  void router.replace({ query: { ...route.query, aba: a === 'nova' ? undefined : a } })
+  if ((route.query?.aba ?? 'inicio') === a) return
+  void router.replace({ query: { ...route.query, aba: a === 'inicio' ? undefined : a } })
 })
 watch(
   () => route?.query?.aba,
@@ -185,6 +190,7 @@ async function usarSegmento(s: Segmento) {
   segmentoAtual.value = s
   filtrosDoSegmento = JSON.stringify(paraFiltros(form.value))
   versaoForm.value++
+  vendoResultados.value = false
   aba.value = 'nova'
 }
 
@@ -196,35 +202,149 @@ function segmentoSalvo(s: Segmento) {
   void segmentosTab.value?.carregar()
 }
 
-// ===== Prévia, gerar lista e colar CNPJs =====
+// ===== Resultados (prévia em cartões), gerar lista e colar CNPJs =====
 
-const previaAberta = ref(false)
+/** Na aba "Nova lista": o formulário ou os resultados da pesquisa. */
+const vendoResultados = ref(false)
 const gerarAberto = ref(false)
 const colarAberto = ref(false)
+/** "Gerar lista com as escolhidas": a lista sai só desses CNPJs. */
+const cnpjsEscolhidos = ref<string[] | null>(null)
+const filtrosDaLista = computed(() => (cnpjsEscolhidos.value ? { cnpjs: cnpjsEscolhidos.value } : filtros.value))
+
+function verResultados() {
+  aba.value = 'nova'
+  vendoResultados.value = true
+}
+
+function voltarAosFiltros() {
+  vendoResultados.value = false
+}
 
 function abrirGerar() {
-  previaAberta.value = false
+  cnpjsEscolhidos.value = null
   gerarAberto.value = true
 }
 
+function gerarComEscolhidas(cnpjs: string[]) {
+  if (!cnpjs.length) return
+  cnpjsEscolhidos.value = cnpjs
+  gerarAberto.value = true
+}
+
+function fecharGerar() {
+  gerarAberto.value = false
+  cnpjsEscolhidos.value = null
+}
+
 function listaCriada(r: CriarListaResposta) {
+  if (!colarAberto.value) guardarPesquisa('lista')
   gerarAberto.value = false
   colarAberto.value = false
+  cnpjsEscolhidos.value = null
   toast.push(`Lista "${r.lista.nome}" criada; gerando…`)
   if (router) void router.push({ name: 'prospect-list', params: { id: String(r.lista.id) } })
+}
+
+/** Os resultados trocaram um filtro (chip, cartão de contato ou ordem). */
+function formDosResultados(novo: FormFiltros) {
+  form.value = novo
+  versaoForm.value++
+}
+
+// ===== Início: busca rápida e pesquisas recentes =====
+
+const pesquisas = ref<PesquisaRecente[]>([])
+const usuarioId = computed(() => auth.user?.id ?? null)
+
+async function carregarRecentes() {
+  pesquisas.value = await carregarPesquisas(usuarioId.value)
+}
+
+function resumoDaPesquisa(): string {
+  return sugerirNome(form.value) || resumoFiltros(filtros.value)
+}
+
+/** Guarda a pesquisa atual (filtros e ordem) com o total que a contagem deu. */
+function guardarPesquisa(acao: PesquisaRecente['acao']) {
+  if (!podeContar.value) return
+  const nova = registrarPesquisa(usuarioId.value, {
+    filtros: filtros.value,
+    ordem: form.value.ordem,
+    resumo: resumoDaPesquisa(),
+    contagem: contagem.carregando.value ? null : contagem.dados.value,
+    acao
+  })
+  pesquisas.value = juntarPesquisa(pesquisas.value, nova)
+}
+
+/**
+ * A prévia carregou: a pesquisa entra nas recentes quando a contagem dos
+ * mesmos filtros chegar (a contagem espera 400 ms; a prévia, não).
+ */
+const registroPendente = ref('')
+function previaCarregada() {
+  registroPendente.value = chaveFiltros.value + form.value.ordem
+}
+watch([registroPendente, () => contagem.carregando.value, () => contagem.dados.value], () => {
+  if (!registroPendente.value || contagem.carregando.value) return
+  if (registroPendente.value !== chaveFiltros.value + form.value.ordem) {
+    registroPendente.value = ''
+    return
+  }
+  registroPendente.value = ''
+  guardarPesquisa('previa')
+})
+
+function aplicarForm(novo: FormFiltros) {
+  form.value = novo
+  segmentoAtual.value = null
+  filtrosDoSegmento = ''
+  versaoForm.value++
+}
+
+function buscaRapida(novo: FormFiltros) {
+  aplicarForm(novo)
+  verResultados()
+}
+
+function todosOsFiltros(novo: FormFiltros) {
+  aplicarForm(novo)
+  vendoResultados.value = false
+  aba.value = 'nova'
+}
+
+async function formDaPesquisa(p: PesquisaRecente): Promise<FormFiltros> {
+  const rotulos = await carregarRotulos(p.filtros)
+  return deFiltros(p.filtros, p.ordem, rotulos)
+}
+
+async function repetirPesquisa(p: PesquisaRecente) {
+  aplicarForm(await formDaPesquisa(p))
+  verResultados()
+}
+
+async function editarPesquisa(p: PesquisaRecente) {
+  todosOsFiltros(await formDaPesquisa(p))
 }
 
 function cotaAtualizada(c: Cota) {
   if (resumo.value) resumo.value = { ...resumo.value, cota: c }
 }
 
-const nomeSugerido = computed(() => (segmentoIntacto.value && segmentoAtual.value ? segmentoAtual.value.nome : sugerirNome(form.value)))
+const nomeSugerido = computed(() => {
+  const base = segmentoIntacto.value && segmentoAtual.value ? segmentoAtual.value.nome : sugerirNome(form.value)
+  if (!cnpjsEscolhidos.value) return base
+  const n = cnpjsEscolhidos.value.length
+  return `${n === 1 ? '1 empresa escolhida' : `${n} empresas escolhidas`}${base ? ` · ${base}` : ''}`.slice(0, 90)
+})
 
 function abrirLista(id: number) {
   if (router) void router.push({ name: 'prospect-list', params: { id: String(id) } })
 }
 
 onMounted(async () => {
+  void carregarRecentes()
   await carregarResumo()
   recontar()
 })
@@ -270,8 +390,36 @@ onMounted(async () => {
         </button>
       </div>
 
+      <section v-if="aba === 'inicio'" role="tabpanel" aria-label="Início">
+        <ProspeccaoInicio
+          :resumo="resumo"
+          :bloqueado="bloqueado"
+          :pesquisas="pesquisas"
+          @pesquisar="buscaRapida"
+          @filtros="todosOsFiltros"
+          @repetir="repetirPesquisa"
+          @editar="editarPesquisa"
+        />
+      </section>
+
       <!-- Nova lista -->
       <section v-show="aba === 'nova'" role="tabpanel" aria-label="Nova lista">
+        <ResultadosPesquisa
+          v-if="vendoResultados && !bloqueado && podeContar"
+          :form="form"
+          :filtros="filtros"
+          :ordem="form.ordem"
+          :contagem="contagem.dados.value"
+          :contando="contagem.carregando.value"
+          :pode-gerar="podeGerenciar"
+          :sem-cota="semCota"
+          @update:form="formDosResultados"
+          @voltar="voltarAosFiltros"
+          @gerar="abrirGerar"
+          @gerar-cnpjs="gerarComEscolhidas"
+          @carregada="previaCarregada"
+        />
+        <div v-show="!(vendoResultados && !bloqueado && podeContar)">
         <div v-if="!basePronta" class="card carga" role="status">
           <strong>A base de empresas ainda está sendo carregada.</strong>
           <p class="muted">
@@ -329,7 +477,7 @@ onMounted(async () => {
           </div>
           <div class="botoes">
             <button type="button" class="btn btn-outline btn-sm" :disabled="bloqueado" @click="limparFiltros">Limpar</button>
-            <button type="button" class="btn btn-outline" :disabled="acoesDesabilitadas || totalZero" @click="previaAberta = true">Ver prévia</button>
+            <button type="button" class="btn btn-outline" :disabled="acoesDesabilitadas || totalZero" @click="verResultados">Ver prévia</button>
             <button v-if="podeGerenciar" type="button" class="btn btn-outline" :disabled="acoesDesabilitadas" @click="salvarAberto = true">
               Salvar segmento
             </button>
@@ -345,6 +493,7 @@ onMounted(async () => {
             </button>
           </div>
         </div>
+        </div>
       </section>
 
       <section v-if="aba === 'listas'" role="tabpanel" aria-label="Listas de prospecção">
@@ -355,24 +504,15 @@ onMounted(async () => {
         <SegmentosTab ref="segmentosTab" :pode-gerenciar="podeGerenciar" @usar="usarSegmento" />
       </section>
 
-      <PreviaDialog
-        v-if="previaAberta"
-        :open="previaAberta"
-        :filtros="filtros"
-        :ordem="form.ordem"
-        :pode-gerar="podeGerenciar && !semCota"
-        @close="previaAberta = false"
-        @gerar="abrirGerar"
-      />
       <GerarListaDialog
         :open="gerarAberto"
-        :filtros="filtros"
+        :filtros="filtrosDaLista"
         :ordem="form.ordem"
         :nome-sugerido="nomeSugerido"
-        :contagem="contagem.dados.value"
+        :contagem="cnpjsEscolhidos ? null : contagem.dados.value"
         :cota="cota"
-        :segmento-id="segmentoIntacto ? segmentoAtual?.id : null"
-        @close="gerarAberto = false"
+        :segmento-id="segmentoIntacto && !cnpjsEscolhidos ? segmentoAtual?.id : null"
+        @close="fecharGerar"
         @criada="listaCriada"
         @cota="cotaAtualizada"
       />

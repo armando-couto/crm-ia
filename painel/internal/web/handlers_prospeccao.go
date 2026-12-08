@@ -282,6 +282,17 @@ func (s *Servidor) apiProspeccaoMunicipioProximo(w http.ResponseWriter, r *http.
 	s.repassar(w, r, http.MethodGet, "/v1/municipios/proximo", consulta, nil)
 }
 
+// apiProspeccaoEstatisticas devolve os números da base (empresas ativas,
+// sócios, empresas com dívida, referências e variação contra a versão
+// anterior) para a tela inicial da prospecção. Grátis, no mesmo limite por
+// minuto dos catálogos; a resposta do serviço segue como veio.
+func (s *Servidor) apiProspeccaoEstatisticas(w http.ResponseWriter, r *http.Request) {
+	if !s.dentroDoLimite(w, r, "catalogos", limiteCatalogos) {
+		return
+	}
+	s.repassar(w, r, http.MethodGet, "/v1/estatisticas", nil, nil)
+}
+
 func (s *Servidor) apiProspeccaoContagem(w http.ResponseWriter, r *http.Request) {
 	if !s.dentroDoLimite(w, r, "contagem", limiteContagem) {
 		return

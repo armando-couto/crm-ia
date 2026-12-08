@@ -131,6 +131,8 @@ export interface SocioBase {
   /** Mascarado. */
   documento: string
   representante?: string
+  /** Faixa etária informada pela Receita, já como rótulo ("41 a 50 anos"). */
+  faixa_etaria?: string | null
 }
 
 export type TipoDivida = 'geral' | 'previdenciaria' | 'fgts'
@@ -194,6 +196,92 @@ export interface Empresa {
   qualidade: number
   /** "2026-11". */
   referencia: string
+  // ----- Ficha completa (aditivo; registros antigos podem vir sem) -----
+  /** Datas de entrada e saída do Simples Nacional e do MEI. */
+  simples_opcao?: string | null
+  simples_exclusao?: string | null
+  mei_opcao?: string | null
+  mei_exclusao?: string | null
+  /** Todos os anos declarados nos Regimes Tributários da Receita, pela raiz do CNPJ. */
+  regimes_historico?: RegimeAno[]
+  /** Uma linha por trimestre da PGFN carregado. */
+  dividas_historico?: DividaTrimestre[]
+  /** Estabelecimentos ativos da mesma raiz (no máximo 50). */
+  filiais?: Filial[]
+  /** Total de estabelecimentos ativos da raiz (pode passar dos 50 listados). */
+  filiais_total?: number
+}
+
+export interface RegimeAno {
+  ano: number
+  /** Código do regime (`lucro_real`...) ou o texto da Receita ("LUCRO PRESUMIDO"). */
+  regime: string
+}
+
+export interface DividaTrimestre {
+  /** "2026-T3". */
+  referencia: string
+  total: number
+  inscricoes: number
+}
+
+export interface Filial {
+  cnpj: string
+  nome_fantasia: string | null
+  abertura: string | null
+  municipio: string
+  uf: string
+  matriz: boolean
+  situacao: 'ativa'
+  divida_total: number | null
+}
+
+/**
+ * GET /prospeccao/empresas/{cnpj}: ficha da empresa na base pública, o que o
+ * CRM já tem dela e o último enriquecimento guardado para o CNPJ.
+ */
+export interface FichaEmpresa {
+  empresa: Empresa
+  crm: {
+    company_id: number | null
+    lead_id: number | null
+    listas: { id: number; nome: string }[]
+  }
+  enriquecimento: PerfilContato | null
+}
+
+/** GET /prospeccao/estatisticas: números da base para o início da prospecção. */
+export interface EstatisticasBase {
+  empresas_ativas: number
+  socios: number
+  empresas_com_divida: number
+  divida_total: number
+  referencia_cnpj: string | null
+  referencia_pgfn: string | null
+  referencia_regimes: string | null
+  /** RFC 3339. */
+  atualizada_em: string | null
+  /** Variação percentual em relação à versão anterior da base; `null` quando não se sabe. */
+  variacao: {
+    empresas_ativas: number | null
+    socios: number | null
+    empresas_com_divida: number | null
+  }
+}
+
+/** Pesquisa feita no gerador (prévia ou lista gerada), para repetir com um clique. */
+export interface PesquisaRecente {
+  id: string
+  /** RFC 3339. */
+  criada_em: string
+  filtros: Filtros
+  ordem: Ordem
+  /** Texto curto: "Restaurantes · Fortaleza/CE". */
+  resumo: string
+  total: number | null
+  total_modo: Contagem['total_modo'] | null
+  /** Onde a pesquisa terminou. */
+  acao: 'previa' | 'lista'
 }
 
 /** Prévia gratuita: sem contato e sem nomes de sócios. */
@@ -225,7 +313,15 @@ export interface Contagem {
   /** Com `teto`, quando o cubo dá um limite: "mais de 10.000, até N". */
   total_limite_superior?: number
   /** `null` sempre que `total_modo` é `teto`; parcial nula é omitida na tela. */
-  parciais: { com_celular: number | null; com_email: number | null; com_divida: number | null } | null
+  parciais: {
+    com_celular: number | null
+    com_email: number | null
+    com_divida: number | null
+    /** Aditivos: serviços antigos não mandam (tratar ausente como `null`). */
+    com_fixo?: number | null
+    com_email_corporativo?: number | null
+    com_email_pessoal?: number | null
+  } | null
 }
 
 export interface PreviaResposta {
@@ -237,13 +333,18 @@ export interface PreviaResposta {
 // ===== Catálogos (GET /prospeccao/catalogos/{nome}) =====
 
 export type NomeCatalogo = 'cnaes' | 'municipios' | 'naturezas' | 'ufs'
-export type NivelCnae = 'divisao' | 'grupo' | 'classe' | 'subclasse'
+export type NivelCnae = 'secao' | 'divisao' | 'grupo' | 'classe' | 'subclasse'
 
 export interface CatalogoCnae {
-  /** 2 a 7 dígitos. Subclasse vai em `filtros.cnaes`; os demais níveis em `filtros.cnae_prefixos`. */
+  /**
+   * Letra da seção (A a U) ou 2 a 7 dígitos. Subclasse vai em `filtros.cnaes`;
+   * os demais níveis em `filtros.cnae_prefixos`.
+   */
   codigo: string
   descricao: string
   nivel: NivelCnae
+  /** Prefixo que vai em `cnae_prefixos` ("G", "45"); ausente nos catálogos antigos. */
+  prefixo?: string
 }
 export interface CatalogoMunicipio {
   codigo: number
@@ -608,6 +709,12 @@ export interface PerfilContato {
   faturamento_faixa: string
   site: string
   observacao: string
+  /**
+   * Aditivos e opcionais: só aparecem quando o provedor informar. Nunca são
+   * deduzidos da base pública.
+   */
+  redes?: Partial<Record<'instagram' | 'linkedin' | 'facebook' | 'youtube' | 'x' | 'tiktok', string>> | null
+  importa_exporta?: boolean | null
 }
 
 export interface EnriquecerEstimativaRequest {
@@ -1248,6 +1355,7 @@ export const tipoSocioLabels: Record<SocioBase['tipo'], string> = {
 }
 
 export const nivelCnaeLabels: Record<NivelCnae, string> = {
+  secao: 'Seção',
   divisao: 'Divisão',
   grupo: 'Grupo',
   classe: 'Classe',

@@ -38,8 +38,10 @@ import (
 //
 // Cada linha é uma ECF (escrituração contábil fiscal) de um ano. Formas
 // mistas ("LUCRO PRESUMIDO/REAL") aparecem em todos os arquivos que
-// abrangem. A base guarda, por raiz de CNPJ, o regime do ano mais recente
-// declarado (empate: real, presumido, arbitrado, imune/isenta).
+// abrangem. A base guarda, por raiz de CNPJ, o regime de cada ano declarado
+// (empate no mesmo ano: real, presumido, arbitrado, imune/isenta); o ano
+// mais recente decide o regime da empresa e todos formam o histórico da
+// ficha.
 
 // FonteRegimes é a fonte dos regimes tributários em Executar e em POST
 // /v1/cargas ("tudo" também a inclui).
@@ -342,16 +344,19 @@ func CarregarZipRegimes(ctx context.Context, db Executor, esquema, caminho strin
 	return est, nil
 }
 
-// AgregarRegimes monta a tabela de regime por raiz de CNPJ: o ano mais
-// recente declarado; no empate, real, presumido, arbitrado, imune/isenta.
+// AgregarRegimes monta a tabela de regime por raiz de CNPJ e ano: uma linha
+// por ano declarado; no empate do mesmo ano, real, presumido, arbitrado,
+// imune/isenta. A construção usa o ano mais recente para o regime da
+// empresa e guarda todos no histórico da ficha. (Até a versão anterior a
+// tabela tinha só o ano mais recente; a construção aceita as duas formas.)
 func AgregarRegimes(ctx context.Context, db Executor, esquemaCarga, tabelaDestino string) error {
 	return executar(ctx, db,
 		fmt.Sprintf(`DROP TABLE IF EXISTS %s`, tabelaDestino),
 		fmt.Sprintf(`CREATE TABLE %s AS
-SELECT DISTINCT ON (cnpj_basico) cnpj_basico, ano::smallint AS ano, regime::smallint AS regime
+SELECT DISTINCT ON (cnpj_basico, ano::smallint) cnpj_basico, ano::smallint AS ano, regime::smallint AS regime
 FROM %s.regimes
 ORDER BY cnpj_basico, ano::smallint DESC, regime::smallint`, tabelaDestino, esquemaCarga),
-		fmt.Sprintf(`ALTER TABLE %s ADD PRIMARY KEY (cnpj_basico)`, tabelaDestino),
+		fmt.Sprintf(`ALTER TABLE %s ADD PRIMARY KEY (cnpj_basico, ano)`, tabelaDestino),
 		fmt.Sprintf(`ANALYZE %s`, tabelaDestino))
 }
 
@@ -437,17 +442,20 @@ func (e *execucao) descobrirRegimes(ctx context.Context) (string, []ArquivoRemot
 	return ReferenciaRegimes(arquivos), arquivos, nil
 }
 
-func (e *execucao) referenciaRegimesCarregada(ctx context.Context) (string, error) {
+// referenciaRegimesCarregada devolve a referência dos regimes em
+// regime.regime e se a tabela já guarda todos os anos (historico). Tabela
+// gravada pela versão anterior (só o ano mais recente) volta com
+// historico=false: a publicação é baixada de novo para formar o histórico.
+func (e *execucao) referenciaRegimesCarregada(ctx context.Context) (ref string, historico bool, err error) {
 	existe, err := tabelaExiste(ctx, e.pool, EsquemaRegimes, "meta")
 	if err != nil || !existe {
-		return "", err
+		return "", false, err
 	}
-	var ref string
-	err = e.pool.QueryRow(ctx, `SELECT referencia FROM regime.meta LIMIT 1`).Scan(&ref)
+	err = e.pool.QueryRow(ctx, `SELECT referencia, coalesce((to_jsonb(m)->>'historico')::boolean, false) FROM regime.meta m LIMIT 1`).Scan(&ref, &historico)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+		return "", false, nil
 	}
-	return ref, err
+	return ref, historico, err
 }
 
 // carregarRegimes baixa, lê e agrega os regimes tributários e os põe em
@@ -511,8 +519,10 @@ func (e *execucao) carregarRegimes(ctx context.Context, remotos []ArquivoRemoto)
 		`ALTER TABLE regime.regime_nova RENAME TO regime`,
 		`ALTER INDEX IF EXISTS regime.regime_nova_pkey RENAME TO regime_pkey`,
 		`CREATE TABLE IF NOT EXISTS regime.meta (referencia text NOT NULL, carregada_em timestamptz NOT NULL DEFAULT now())`,
+		// historico: a tabela tem todos os anos (e não só o mais recente)
+		`ALTER TABLE regime.meta ADD COLUMN IF NOT EXISTS historico boolean NOT NULL DEFAULT false`,
 		`DELETE FROM regime.meta`,
-		fmt.Sprintf(`INSERT INTO regime.meta (referencia) VALUES ('%s')`, strings.ReplaceAll(ref, "'", "")),
+		fmt.Sprintf(`INSERT INTO regime.meta (referencia, historico) VALUES ('%s', true)`, strings.ReplaceAll(ref, "'", "")),
 		`COMMIT`, `RESET work_mem`, `RESET maintenance_work_mem`); err != nil {
 		_, _ = e.conn.Exec(context.WithoutCancel(ctx), `ROLLBACK`)
 		return err

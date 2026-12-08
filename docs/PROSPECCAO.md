@@ -52,7 +52,7 @@ interface Filtros {
   ufs?: string[]                 // "CE", "SP"
   municipios?: number[]          // código da Receita (TOM), ex.: 1389 Fortaleza
   cnaes?: number[]               // subclasse, 7 dígitos
-  cnae_prefixos?: string[]       // 2 a 5 dígitos: "56", "4711" (o serviço expande pelo catálogo)
+  cnae_prefixos?: string[]       // letra da seção (A a U, "G") ou 2 a 7 dígitos: "56", "4711" (o serviço expande pelo catálogo)
   cnae_secundario?: boolean      // true: casa CNAE principal OU secundários
   portes?: Porte[]
   naturezas?: number[]
@@ -105,7 +105,9 @@ interface Telefone {
   principal?: boolean
   invalido?: boolean             // marcado "número errado" na fila
 }
-interface SocioBase { nome: string; qualificacao: string; desde: string | null; tipo: 'pf' | 'pj' | 'estrangeiro'; documento: string /* mascarado */; representante?: string }
+interface SocioBase { nome: string; qualificacao: string; desde: string | null; tipo: 'pf' | 'pj' | 'estrangeiro'; documento: string /* mascarado */; representante?: string
+  faixa_etaria: string | null   // faixa da Receita já em texto ("41 a 50 anos", "mais de 80 anos"); null para PJ, estrangeiro ou base antiga
+}
 interface Divida {
   total: number; inscricoes: number
   em_cobranca: number            // situação irregular
@@ -131,6 +133,20 @@ interface Empresa {
   qualidade: number              // 0 a 100, qualidade do contato calculada na carga
   referencia: string             // "2026-11"
   regime: Regime | null          // lucro_* / imune_isenta (regimes da Receita), senão a situação no Simples
+  // ficha completa (dados públicos; base construída antes deles: null / [] até a reconstrução automática)
+  simples_opcao: string | null; simples_exclusao: string | null   // arquivo do Simples da Receita
+  mei_opcao: string | null; mei_exclusao: string | null
+  regimes_historico: { ano: number; regime: Regime }[]           // todos os anos da ECF, do mais antigo ao mais novo
+  dividas_historico: { referencia: string; total: number; inscricoes: number }[]  // um por trimestre da PGFN guardado, do mais antigo ao em uso; 0 = sem dívida no trimestre
+  filiais: { cnpj: string; nome_fantasia: string | null; abertura: string | null; municipio: string; uf: string
+             matriz: boolean; situacao: 'ativa'; divida_total: number | null }[]   // estabelecimentos ativos da raiz (o próprio incluído), ordem do CNPJ, até 50
+  filiais_total: number          // todos os estabelecimentos ativos da raiz
+}
+interface Estatisticas {         // GET /v1/estatisticas
+  empresas_ativas: number; socios: number; empresas_com_divida: number; divida_total: number
+  referencia_cnpj: string | null; referencia_pgfn: string | null; referencia_regimes: string | null
+  atualizada_em: string | null
+  variacao: { empresas_ativas: number | null; socios: number | null; empresas_com_divida: number | null }  // % contra a base anterior
 }
 interface EmpresaPrevia {        // prévia gratuita: sem contato e sem nomes de sócios
   cnpj: string; razao_social: string; nome_fantasia: string
@@ -144,7 +160,8 @@ interface Contagem {
   total: number
   total_modo: 'exato' | 'teto' | 'limite_superior'   // teto: "mais de N"; limite_superior: "até N"
   total_limite_superior?: number
-  parciais: { com_celular: number | null; com_email: number | null; com_divida: number | null }
+  parciais: { com_celular: number | null; com_email: number | null; com_divida: number | null
+              com_fixo: number | null; com_email_corporativo: number | null; com_email_pessoal: number | null }  // nulas no teto (as de e-mail também em base antiga)
 }
 ```
 
@@ -206,7 +223,8 @@ Recorte opcional: `DADOS_UFS` (lista de UFs; vazio = Brasil) reduz disco e tempo
 |---|---|---|
 | `GET /saude` | — | `{"status":"ok"}` (sem token) |
 | `GET /v1/situacao` | — | `Situacao` |
-| `GET /v1/catalogos/cnaes` | `q`, `limite` (≤ 50) | `{ itens: { codigo: number; descricao: string }[] }` (busca por texto sem acento ou por prefixo de código) |
+| `GET /v1/estatisticas` | — | `Estatisticas` (números da base em uso e variação; 503 sem base) |
+| `GET /v1/catalogos/cnaes` | `q`, `nivel`, `codigos`, `limite` (≤ 50) | `{ itens: { codigo: string; descricao: string; nivel: 'secao' \| 'divisao' \| 'grupo' \| 'classe' \| 'subclasse'; prefixo: string }[] }` (busca por texto sem acento ou por prefixo de código; a letra da seção, `G` ou `seção G`, devolve a seção e as divisões dela; `prefixo` é o valor para `cnae_prefixos`: `"G"`, `"45"`) |
 | `GET /v1/catalogos/municipios` | `uf`, `q`, `limite` (≤ 50) | `{ itens: { codigo: number; nome: string; uf: string; empresas: number; habitantes: number \| null; lat: number \| null; lon: number \| null }[] }` (ordenado por `empresas` desc) |
 | `GET /v1/municipios/proximo` | `lat`, `lon` | `{ codigo: number; nome: string; uf: string; distancia_km: number }` (sede mais perto do ponto; 422 com coordenada inválida) |
 | `GET /v1/catalogos/naturezas` | — | `{ itens: { codigo: number; descricao: string; pessoa_fisica: boolean }[] }` |
@@ -242,6 +260,9 @@ Regras da busca:
 * **Ordem:** `relevancia` (padrão) = `qualidade` desc e depois `id`; as demais só são aplicadas quando o total filtrado é de até 200.000, senão vale `relevancia` e `ordem_aplicada` diz isso.
 * `candidatos` devolve só CNPJs (barato); `detalhes` devolve a ficha inteira, com sócios e dívida.
 * `nome` e `bairros`/`ceps` são filtros aplicados sobre o resultado dos demais (sem índice próprio).
+* **Ficha completa** (`detalhes` e `empresas/{cnpj}`; detalhes no [README do serviço](../dados/README.md)): datas do Simples e do MEI; histórico dos regimes (todos os anos dos "Regimes Tributários", não só o mais recente, que continua decidindo `regime`); histórico da dívida, um item por trimestre da PGFN guardado (a partir desta versão cada carga da PGFN acrescenta um retrato; os trimestres anteriores ao primeiro carregado não são baixados de novo; ficam os 20 mais recentes); estabelecimentos ativos da mesma raiz (até 50, com `filiais_total`); faixa etária dos sócios. Faturamento, funcionários, importação/exportação e redes sociais **não** são dados públicos: não existem aqui e só aparecem depois do enriquecimento.
+* **Estatísticas** (`GET /v1/estatisticas`): os números de cada base posta em uso ficam na tabela de controle `bases`; a variação de empresas ativas e sócios compara com a base mais recente de outro mês do CNPJ, e a de empresas com dívida com a de outro trimestre da PGFN (uma reconstrução que só trocou a dívida não zera a variação das empresas). `null` sem base anterior registrada.
+* **Base construída por versão anterior:** os campos novos saem `null` (datas do MEI, faixa etária) ou vazios (históricos) até a reconstrução automática a partir da `base_ativa`; datas do MEI e faixa etária só chegam com o mês seguinte do CNPJ (a reconstrução não relê a Receita); os regimes gravados sem histórico são baixados de novo na conferência seguinte.
 
 ### 3.4 Configuração
 
@@ -260,6 +281,7 @@ Prefixo `/painel/api/empresas/{slug}/prospeccao`. Erros respondem **com as duas 
 | `GET ""` | resumo | `ResumoPlataforma` |
 | `GET /catalogos/{nome}` | repassa a consulta | igual ao `dados` |
 | `GET /municipios/proximo` | confere `lat`/`lon` (422 `filtro_invalido`) e repassa; grátis | igual ao `dados` |
+| `GET /estatisticas` | repassa `GET /v1/estatisticas`; grátis, mesmo limite por minuto dos catálogos | `Estatisticas` |
 | `POST /contagem` | repassa; limite de 120 por minuto por cliente | `Contagem` |
 | `POST /previa` | repassa (≤ 25) | `{ itens: EmpresaPrevia[] }` |
 | `POST /candidatos` | repassa (≤ 5.000 por chamada) | igual ao `dados` |
@@ -338,6 +360,10 @@ Leitura exige `prospecting.view`; escrita, `prospecting.manage`. Erros `{"error"
 | `GET /prospeccao/municipios/proximo?lat=&lon=` | município mais perto (botão "usar meu local"; `prospecting.view`) |
 | `POST /prospeccao/contagem` `{ filtros }` | `Contagem` |
 | `POST /prospeccao/previa` `{ filtros, ordem? }` | `{ itens: EmpresaPrevia[] }` |
+| `GET /prospeccao/estatisticas` | `Estatisticas` (cache de 10 min no app; tela Início) |
+| `GET /prospeccao/empresas/{cnpj}` | `{ empresa: Empresa; crm: { company_id: number \| null; lead_id: number \| null; listas: { id: number; nome: string }[] }; enriquecimento: PerfilContato \| null }`. A ficha vem de `GET /cnpj/{cnpj}` do painel (mesma regra: grátis na cota, limites por minuto e por dia, PF sem contatos), guardada 10 min no app; `crm` e `enriquecimento` (último perfil Who Lead gravado num item de lista) são lidos na hora. 422 CNPJ inválido, 404, 429 com `Retry-After`. |
+| `GET /prospeccao/pesquisas-recentes` | `{ id, filtros, ordem, resumo, total, total_modo, acao, criada_em }[]` (as 5 mais recentes do usuário) |
+| `POST /prospeccao/pesquisas-recentes` `{ filtros, ordem?, resumo?, total?, total_modo?, acao? }` | 201 com a pesquisa guardada (a mesma combinação de filtros e ordem só renova a data) |
 
 Erros da plataforma viram mensagens do app: 429 de cota → 429 `{"error":"cota mensal de prospecção esgotada","cota":Cota}`; 503 → 503 `{"error":"a base de empresas está sendo atualizada, tente em alguns minutos"}`.
 
@@ -686,6 +712,8 @@ interface ConfigProspeccao {
 ## 10. Frontend
 
 Rotas novas: `/prospeccao` (`prospecting`, `prospecting.view`), `/prospeccao/listas/:id` (`prospect-list`, `prospecting.view`), `/leads` (`leads`, `leads.view`), `/fila-de-ligacoes` (`call-queue`, `leads.edit`), `/configuracoes/prospeccao` (`settings-prospecting`, `prospecting.manage`). Menu: seção **Prospecção** com "Gerar listas", "Leads" e "Fila de ligações". Tipos em `src/types-prospeccao.ts`.
+
+Acréscimo (ficha e início): `/prospeccao/empresas/:cnpj` (`prospect-company`, `prospecting.view`) é a página da empresa (destaques, dados verificados do enriquecimento, contato com origem de cada dado, localização, resumo cadastral, fiscal e tributário com datas do Simples e do MEI, financeiro, CNAEs, sócios com faixa etária, histórico de regimes, dívida por trimestre, filiais do grupo e fontes); faturamento, funcionários, importação/exportação e redes só aparecem com enriquecimento ("Disponível após enriquecer" sem ele). Em `/prospeccao` a aba padrão é **Início** (busca rápida, números da base com variação, últimas pesquisas e linha do tempo das referências), e a prévia virou a tela de resultados dentro de "Nova lista" (contatos desta pesquisa com percentual, cartões de empresa, "Adicionar à lista").
 
 ### 10.1 Gerar listas (`/prospeccao`)
 

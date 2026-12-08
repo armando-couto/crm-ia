@@ -116,8 +116,9 @@ function botaoUf(wrapper: ReturnType<typeof mount>, uf: string) {
   return wrapper.findAll('button.chip.uf').find((b) => b.text() === uf)!
 }
 
+/** Botão do gerador (fora da busca rápida do início, que também tem "Gerar lista"). */
 function botao(wrapper: ReturnType<typeof mount>, texto: string) {
-  return wrapper.findAll('button').find((b) => b.text().trim() === texto)!
+  return wrapper.findAll('button').find((b) => b.text().trim() === texto && !b.element.closest('.busca-rapida'))!
 }
 
 /** Cabeçalho de um trecho recolhível ("Localização específica"). */

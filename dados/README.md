@@ -20,7 +20,7 @@ go run . -carga         # roda uma carga (ou monta a amostra) e sai; -fonte cnpj
 go run . -healthcheck   # consulta /saude (usado pelo Docker)
 ```
 
-Testes: `go test -race ./...`. Os de integração usam PostgreSQL de verdade (`CRMIA_TEST_PG`, padrão `postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable`) e criam os bancos `crmia_test_dados_carga`, `crmia_test_dados_regimes`, `crmia_test_dados_busca` e `crmia_test_dados_api`; sem banco, são pulados.
+Testes: `go test -race ./...`. Os de integração usam PostgreSQL de verdade (`CRMIA_TEST_PG`, padrão `postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable`) e criam os bancos `crmia_test_dados_carga`, `crmia_test_dados_regimes`, `crmia_test_dados_historico`, `crmia_test_dados_busca` e `crmia_test_dados_api`; sem banco, são pulados.
 
 ## Configuração
 
@@ -51,7 +51,8 @@ Erros respondem `{"erro": "..."}`: 401 sem token, 422 filtro inválido ou amplo 
 |---|---|---|
 | `GET /saude` | — | `{"status":"ok"}` (sem token) |
 | `GET /v1/situacao` | — | base em uso (`pronta`, `amostra`, referências — inclusive `referencia_regimes` —, `versao`, totais, `espaco_bytes`, `ufs`) e `carga` |
-| `GET /v1/catalogos/cnaes` | `q`, `nivel`, `codigos`, `limite` (≤ 50) | `{ itens: { codigo, descricao, nivel }[] }`: divisão, grupo, classe e subclasse |
+| `GET /v1/estatisticas` | — | `{ empresas_ativas, socios, empresas_com_divida, divida_total, referencia_cnpj, referencia_pgfn, referencia_regimes, atualizada_em, variacao: { empresas_ativas, socios, empresas_com_divida } }` (ver *Estatísticas*); 503 sem base |
+| `GET /v1/catalogos/cnaes` | `q`, `nivel`, `codigos`, `limite` (≤ 50) | `{ itens: { codigo, descricao, nivel, prefixo }[] }`: seção (`secao`, letra A a U), divisão, grupo, classe e subclasse; `prefixo` é o valor para `cnae_prefixos` (`"G"`, `"45"`, o próprio código). A letra da seção (`G`, `seção G`) devolve a seção e as divisões dela; `codigos` aceita letras |
 | `GET /v1/catalogos/municipios` | `uf`, `q`, `codigos`, `limite` (≤ 50) | `{ itens: { codigo, nome, uf, empresas, habitantes, lat, lon }[] }`, do maior para o menor; `habitantes`, `lat` e `lon` nulos sem correspondência (ver *Municípios*) |
 | `GET /v1/municipios/proximo` | `lat`, `lon` (graus decimais) | `{ codigo, nome, uf, distancia_km }`: o município cuja sede fica mais perto do ponto; 422 com coordenada inválida. Não depende da base carregada |
 | `GET /v1/catalogos/naturezas` | — | `{ itens: { codigo, descricao, pessoa_fisica }[] }` |
@@ -59,7 +60,7 @@ Erros respondem `{"erro": "..."}`: 401 sem token, 422 filtro inválido ou amplo 
 | `POST /v1/empresas/contagem` | `{ filtros }` | `Contagem` |
 | `POST /v1/empresas/previa` | `{ filtros, ordem?, limite? (≤ 25) }` | `{ itens, versao, ordem_aplicada }` |
 | `POST /v1/empresas/candidatos` | `{ filtros, ordem?, limite? (≤ 5000), cursor? }` | `{ cnpjs, cursor, fim, versao, ordem_aplicada }` |
-| `POST /v1/empresas/detalhes` | `{ cnpjs (≤ 500), incluir_pf? }` | `{ itens: Empresa[], nao_encontrados }` |
+| `POST /v1/empresas/detalhes` | `{ cnpjs (≤ 500), incluir_pf? }` | `{ itens: Empresa[], nao_encontrados }` (ficha completa, ver *Ficha*) |
 | `GET /v1/empresas/{cnpj}` | `incluir_pf` | `Empresa` ou 404 |
 | `POST /v1/cargas` | `{ fonte: cnpj \| pgfn \| regimes \| tudo }` | 202 `{ ok: true }`; 409 com carga em curso ou em modo amostra |
 
@@ -74,10 +75,19 @@ Regras da busca:
   * `com_fixo`: tem telefone fixo (o `indefinido` conta como fixo, como na qualidade). `email_tipo`: `corporativo` (tem e-mail e não é de provedor gratuito) ou `pessoal` (provedor gratuito).
   * `socio_nome`: "contém", sem acento, ao menos 3 letras, sobre o nome do sócio (CPF nunca é usado).
   * Raio e habitantes viram lista de municípios na memória e usam os mesmos cubos e índices de `municipios`; `com_fixo` é coluna dos cubos; `regimes` e `email_tipo` são colunas da tabela de busca; `logradouro`, `numero` e `socio_nome` são conferidos na ficha sobre o resultado dos demais.
-* **Contagem.** Exata pelos cubos quando o filtro só usa lugar, CNAE e os sinais (porte, MEI, Simples, pessoa física, celular, telefone, e-mail, dívida, matriz). Fora disso, exata na tabela de busca enquanto o limite superior dado pelos cubos for de até 1.000.000; acima, conta com teto: `total_modo: "teto"`, `total: 10000` ("mais de 10.000"), `total_limite_superior` quando há e `parciais` nulas. Estouro de tempo também vira teto. A estimativa do planejador nunca é usada.
+* **CNAE.** `cnaes` são subclasses; `cnae_prefixos` aceita a letra da seção (A a U, sem caixa: `G` = divisões 45 a 47) ou 2 a 7 dígitos, expandidos pelas subclasses do catálogo.
+* **Contagem.** Exata pelos cubos quando o filtro só usa lugar, CNAE e os sinais (porte, MEI, Simples, pessoa física, celular, telefone, fixo, e-mail, e-mail pessoal — logo `email_tipo` —, dívida, matriz). `parciais`: `com_celular`, `com_email`, `com_divida`, `com_fixo`, `com_email_corporativo` (tem e-mail fora dos provedores gratuitos) e `com_email_pessoal`; todas nulas no teto, e as duas de e-mail também em base de estrutura anterior a 3 (`com_fixo`, anterior a 2). Fora disso, exata na tabela de busca enquanto o limite superior dado pelos cubos for de até 1.000.000; acima, conta com teto: `total_modo: "teto"`, `total: 10000` ("mais de 10.000"), `total_limite_superior` quando há e `parciais` nulas. Estouro de tempo também vira teto. A estimativa do planejador nunca é usada.
 * **Ordem.** Só em conjunto pequeno (total exato ou limite superior de até 200.000) a ordem pedida é aplicada (`relevancia` = `qualidade` decrescente e `id`; `recentes`, `antigas`, `capital_desc`, `capital_asc` (sem capital no fim), `divida_desc`; `razao` = razão social sem acento de A a Z; `municipio` = nome do município, UF e razão social; `aleatoria` usa uma semente guardada no cursor). Fora disso a ordem é a da base (`id` dentro da faixa da UF ou do município) e `ordem_aplicada` vem `"base"`.
 * **Paginação por chave**, nunca `OFFSET`. O cursor é opaco e carrega a versão da base: depois de uma troca responde 409 `{"erro":"a base foi atualizada; refaça a busca"}`.
-* **Base construída por versão anterior.** `meta.estrutura` diz a versão da construção. Enquanto a base em uso for anterior aos filtros de prospecção, eles e as ordens `razao` e `municipio` respondem 422 ("fica disponível depois da próxima atualização da base") e `regime` sai `null`; o próximo ciclo de carga reconstrói a base a partir de `prospec.base_ativa`, sem baixar nada.
+* **Base construída por versão anterior.** `meta.estrutura` diz a versão da construção (2: filtros de prospecção; 3: ficha completa). Enquanto a base em uso for anterior aos filtros de prospecção (1), eles e as ordens `razao` e `municipio` respondem 422 ("fica disponível depois da próxima atualização da base") e `regime` sai `null`; anterior à ficha completa (2), os campos novos da ficha saem `null` ou vazios. O próximo ciclo de carga reconstrói a base a partir de `prospec.base_ativa`, sem baixar o CNPJ: datas do MEI e faixa etária dos sócios só chegam com o mês seguinte do CNPJ; o histórico da dívida começa pelo trimestre em uso; regimes gravados sem histórico (`regime.meta.historico = false`) são baixados de novo uma vez.
+* **Ficha** (`Empresa`), além dos campos do contrato original:
+  * `simples_opcao`, `simples_exclusao`, `mei_opcao`, `mei_exclusao` (datas `AAAA-MM-DD` ou `null`, do arquivo do Simples; entra também quem foi MEI e foi desenquadrado);
+  * `regimes_historico: { ano, regime }[]`: todos os anos dos "Regimes Tributários" da raiz, do mais antigo ao mais novo (o mais novo continua decidindo `regime`, com a precedência do Simples);
+  * `dividas_historico: { referencia, total, inscricoes }[]`: um item por trimestre da PGFN guardado, do mais antigo ao em uso; `total` 0 e `inscricoes` 0 quando o CNPJ não devia naquele trimestre;
+  * `filiais: { cnpj, nome_fantasia, abertura, municipio, uf, matriz, situacao: "ativa", divida_total }[]`: estabelecimentos ativos da mesma raiz (o próprio incluído), na ordem do CNPJ (a matriz é a `0001`), no máximo 50; `filiais_total` conta todos;
+  * `socios[].faixa_etaria`: rótulo da faixa da Receita (`"21 a 30 anos"` … `"mais de 80 anos"`), `null` para pessoa jurídica, estrangeiro (código 0) ou base anterior.
+  * Faturamento, funcionários, importação/exportação e redes sociais não são dados públicos e não existem aqui (só depois do enriquecimento, no app).
+* **Estatísticas.** Cada base posta em uso é registrada na tabela de controle `bases` (empresas ativas, sócios, empresas com dívida, total da dívida, referências). `variacao` é a porcentagem (duas casas) contra a base anterior: empresas ativas e sócios contra a mais recente de outro mês do CNPJ; empresas com dívida contra a mais recente de outro trimestre da PGFN (uma reconstrução que só trocou a dívida ou os regimes não zera a variação das empresas). `null` sem base anterior registrada ou com zero nela. Base construída antes da `bases` entra no registro na construção seguinte, como "anterior".
 * **Pessoa física e CPF.** Sem `incluir_pf`, `detalhes` e `empresas/{cnpj}` devolvem pessoa física sem telefones, sem e-mail e sem sócios. CPF completo não é gravado nem devolvido: é cortado dos nomes na carga e o documento de sócio segue mascarado.
 
 ## Carga
@@ -101,7 +111,11 @@ Compartilhamento "Regimes Tributários" da Receita (`https://arquivos.receitafed
 | `entidades-lucro-real.zip`, `entidades-lucro-presumido.zip`, `entidades-lucro-arbitrado.zip` | um CSV por ano, vírgula, cabeçalho `ano,cnpj,cnpj_da_scp,forma_de_tributacao,quantidade_de_escrituracoes`, CNPJ com máscara, fim de linha CRLF ou LF |
 | `entidades-imunes-e-isentas.zip` | um CSV por biênio, barra vertical, cabeçalho `cnpj\|razao_social\|cod_scp\|dt_ini\|dt_fin\|forma_trib\|...\|f0000_ano`; a razão social pode trazer aspas e o separador, por isso as colunas depois dela são contadas do fim |
 
-As colunas são localizadas pelo nome do cabeçalho. Linha de SCP (`cnpj_da_scp`/`cod_scp` diferente de vazio e de `0`) é ignorada; nos zips de lucro vale o regime do arquivo (formas mistas como `LUCRO PRESUMIDO/REAL` aparecem nos dois); no de imunes, `IMUNE`/`ISENT` no texto. O leitor (`internal/carga/regimes.go`) grava `carga.regimes` (raiz, ano, regime) e agrega em `regime.regime`: uma linha por raiz de CNPJ com o ano mais recente (empate pelo menor código). `regime.meta` guarda a referência e fica entre as cargas mensais, como `pgfn.divida`. Falha em qualquer passo dos regimes nunca impede a carga do CNPJ: vira aviso no resumo da etapa, e a base segue com os regimes anteriores (ou sem eles).
+As colunas são localizadas pelo nome do cabeçalho. Linha de SCP (`cnpj_da_scp`/`cod_scp` diferente de vazio e de `0`) é ignorada; nos zips de lucro vale o regime do arquivo (formas mistas como `LUCRO PRESUMIDO/REAL` aparecem nos dois); no de imunes, `IMUNE`/`ISENT` no texto. O leitor (`internal/carga/regimes.go`) grava `carga.regimes` (raiz, ano, regime) e agrega em `regime.regime`: uma linha por raiz de CNPJ e ano declarado (empate no mesmo ano pelo menor código). A construção usa o ano mais recente para o regime da empresa e copia todos os anos das raízes ativas para `prospec.regime_ano` (histórico da ficha). `regime.meta` guarda a referência e `historico` (a tabela tem todos os anos; a versão anterior guardava só o mais recente, e uma tabela assim é baixada de novo na conferência seguinte) e fica entre as cargas mensais, como `pgfn.divida`. Falha em qualquer passo dos regimes nunca impede a carga do CNPJ: vira aviso no resumo da etapa, e a base segue com os regimes anteriores (ou sem eles).
+
+### Histórico da dívida ativa
+
+Cada trimestre da PGFN posto em uso vira um retrato em `pgfn.historico` (referência, CNPJ, total, inscrições) e uma linha em `pgfn.trimestres` (devedores e total do trimestre), na mesma conexão da carga (`carga.GuardarHistoricoPGFN`, idempotente). Ficam os 20 trimestres mais recentes (cinco anos). Os trimestres anteriores ao primeiro carregado por esta versão **não** são baixados de novo: cada trimestre da PGFN tem 1,5 GB, e buscar o passado custaria dezenas de GB e muitas rodadas do downloader espaçado; o histórico começa pelo trimestre em uso (gravado na primeira construção desta versão) e cresce a cada carga. Volume estimado: algumas centenas de MB por trimestre no Brasil inteiro (uma linha por CNPJ devedor). A construção copia para `prospec.divida_hist` só os CNPJs da base, e para `prospec.divida_trimestre` a lista dos trimestres.
 
 ### Municípios: código, coordenadas e população
 
@@ -135,12 +149,16 @@ Retomada: o estado de cada arquivo fica em `carga_arquivos`. Na subida, arquivo 
 |---|---|
 | `base_ativa` | a ficha: estabelecimentos ativos já limpos, sem os sinais de dívida; gravada em ordem `(uf, municipio, cnae, cnpj)`, com `id` igual à posição. Guarda o telefone cru da Receita e `regra_telefone` |
 | `busca` | tabela enxuta só com colunas de filtro (inclusive `regime`, `tem_fixo`, `email_pessoal` e as posições `razao_ordem` e `mun_ordem` das ordens alfabéticas); índices de cobertura `busca_c1` (uf, município, CNAE, sinais) e `busca_c2` (CNAE, uf, município, sinais) e GIN em `cnaes` |
-| `socio`, `divida` | sócios das empresas ativas; dívida agregada por CNPJ de 14 |
+| `socio`, `divida` | sócios das empresas ativas (com `faixa_etaria`, o código da Receita); dívida agregada por CNPJ de 14 |
+| `regime_ano` | regime declarado por raiz e ano (histórico da ficha; o mais recente decide `busca.regime`) |
+| `divida_hist`, `divida_trimestre` | retratos da dívida por CNPJ e trimestre, e os trimestres guardados |
 | `cubo_mun`, `cubo_uf_cnae`, `cubo_cnae_qq` | cubos de contagem |
 | `faixa_uf`, `faixa_mun` | faixa de `id` por UF e por município |
-| `cnae`, `municipio`, `natureza`, `meta` | catálogos e a versão da base (`meta` guarda também `referencia_regimes` e `estrutura`) |
+| `cnae`, `municipio`, `natureza`, `meta` | catálogos e a versão da base (`meta` guarda também `referencia_regimes`, `estrutura` e `divida_total`) |
 
-Fora dele: `pgfn.divida` (dívida de todos os CNPJs, guardada entre as cargas mensais), `regime.regime` (regime declarado por raiz de CNPJ, idem) e as tabelas de controle `cargas`, `carga_arquivos` e `publicacoes`.
+A `base_ativa` guarda também as datas do Simples (`simples_opcao`, `simples_exclusao`) e do MEI (`mei_opcao`, `mei_exclusao`). O e-mail pessoal (`email_pessoal`) é sinal dos índices de cobertura e dos cubos.
+
+Fora dele: `pgfn.divida` (dívida de todos os CNPJs, guardada entre as cargas mensais), `pgfn.historico` e `pgfn.trimestres` (retratos por trimestre), `regime.regime` (regime declarado por raiz de CNPJ e ano, idem) e as tabelas de controle `cargas`, `carga_arquivos`, `publicacoes` e `bases` (números de cada base posta em uso).
 
 ### Regras de limpeza
 
@@ -151,7 +169,7 @@ Fora dele: `pgfn.divida` (dívida de todos os CNPJs, guardada entre as cargas me
 
 ## Modo amostra
 
-`DADOS_AMOSTRA=true` monta o esquema `prospec_amostra`, separado do real, pelo mesmo passo de construção: 99 raízes de CNPJ (00.000.001 a 00.000.099, com dígitos verificadores válidos) e cerca de 3.300 estabelecimentos em 22 UFs, com sócios e dívidas. Telefones com DDD real e assinante `90000-0NNN` (celular) ou `3000-0NNN` (fixo), e-mails em `@exemplo.invalid` (cerca de 30% em `@webmail.exemplo.invalid`, tratado como provedor gratuito só na amostra), sócios com nomes genéricos numerados (`Sócio Exemplo NNN`), logradouros com acento e tipos variados, e Simples (opção e exclusão) e ECFs que levam aos sete regimes, inclusive os casos de precedência. Só os catálogos são os oficiais. `versao` começa por `amostra-`, `situacao.amostra` vem `true` e `POST /v1/cargas` responde 409.
+`DADOS_AMOSTRA=true` monta o esquema `prospec_amostra`, separado do real, pelo mesmo passo de construção: 99 raízes de CNPJ (00.000.001 a 00.000.099, com dígitos verificadores válidos) e cerca de 3.300 estabelecimentos em 22 UFs, com sócios e dívidas. Telefones com DDD real e assinante `90000-0NNN` (celular) ou `3000-0NNN` (fixo), e-mails em `@exemplo.invalid` (cerca de 30% em `@webmail.exemplo.invalid`, tratado como provedor gratuito só na amostra), sócios com nomes genéricos numerados (`Sócio Exemplo NNN`) e faixa etária, logradouros com acento e tipos variados, Simples e MEI (opção e exclusão, inclusive ex-MEI) e ECFs de vários anos que levam aos sete regimes, inclusive os casos de precedência. A dívida tem quatro trimestres (2025-T4 a 2026-T3): quem deve hoje já devia antes, e alguns estabelecimentos quitaram. Em `bases` entram a amostra em uso e uma base "anterior" inventada a partir dela (sem as aberturas de 2026-07 em diante, sem os sócios de 2025-07 em diante e com a dívida de 2026-T2), para as estatísticas terem variação. Só os catálogos são os oficiais. `versao` começa por `amostra-`, `situacao.amostra` vem `true` e `POST /v1/cargas` responde 409.
 
 ## Imagem
 

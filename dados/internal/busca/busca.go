@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -22,10 +23,38 @@ func (s *Servico) sql(c string) string { return strings.ReplaceAll(c, "{E}", s.e
 // ---------------------------------------------------------------- contagem
 
 type contagem struct {
-	total    int64
-	exato    bool
-	limite   *int64 // limite superior dado pelos cubos, quando há
-	parciais [3]int64
+	total  int64
+	exato  bool
+	limite *int64 // limite superior dado pelos cubos, quando há
+	// parciais na ordem de recortes; só as nRecortes primeiras valem
+	parciais  [6]int64
+	nRecortes int
+}
+
+// recortes são as condições das parciais da contagem, na ordem de
+// Parciais: celular, e-mail, dívida, fixo, e-mail corporativo e e-mail
+// pessoal. Base construída antes do telefone fixo (EstruturaFiltros) ou do
+// e-mail pessoal nos cubos (EstruturaFicha) tem só as primeiras.
+var recortes = []string{"b.tem_celular", "b.tem_email", "b.tem_divida", "b.tem_fixo", "b.tem_email AND NOT b.email_pessoal", "b.email_pessoal"}
+
+func recortesDa(estrutura int) int {
+	switch {
+	case estrutura >= carga.EstruturaFicha:
+		return 6
+	case estrutura >= carga.EstruturaFiltros:
+		return 4
+	}
+	return 3
+}
+
+// alvos devolve os destinos do Scan da consulta de contagem: total e as
+// parciais conhecidas.
+func (c *contagem) alvos() []any {
+	a := []any{&c.total}
+	for i := 0; i < c.nRecortes; i++ {
+		a = append(a, &c.parciais[i])
+	}
+	return a
 }
 
 func (c contagem) pequeno() bool {
@@ -38,17 +67,26 @@ func (c contagem) resposta() Contagem {
 		return Contagem{Total: TetoContagem, TotalModo: "teto", TotalLimiteSuperior: c.limite}
 	}
 	p := c.parciais
-	return Contagem{Total: c.total, TotalModo: "exato", Parciais: Parciais{ComCelular: &p[0], ComEmail: &p[1], ComDivida: &p[2]}}
+	r := Contagem{Total: c.total, TotalModo: "exato"}
+	campos := []**int64{&r.Parciais.ComCelular, &r.Parciais.ComEmail, &r.Parciais.ComDivida, &r.Parciais.ComFixo,
+		&r.Parciais.ComEmailCorporativo, &r.Parciais.ComEmailPessoal}
+	for i := 0; i < c.nRecortes; i++ {
+		*campos[i] = &p[i]
+	}
+	return r
 }
 
-// somaCubo soma n num cubo, com os recortes de celular, e-mail e dívida.
+// somaCubo soma n num cubo, com os recortes das parciais.
 func (s *Servico) somaCubo(ctx context.Context, tabela string, alvo int, p *plano) (contagem, error) {
 	b := &sqlb{}
-	c := contagem{exato: true}
-	consulta := s.sql(`SELECT coalesce(sum(n), 0)::bigint, coalesce(sum(n) FILTER (WHERE tem_celular), 0)::bigint,
-       coalesce(sum(n) FILTER (WHERE tem_email), 0)::bigint, coalesce(sum(n) FILTER (WHERE tem_divida), 0)::bigint
+	c := contagem{exato: true, nRecortes: recortesDa(p.estrutura)}
+	colunas := []string{"coalesce(sum(n), 0)::bigint"}
+	for _, r := range recortes[:c.nRecortes] {
+		colunas = append(colunas, "coalesce(sum(n) FILTER (WHERE "+r+"), 0)::bigint")
+	}
+	consulta := s.sql(`SELECT ` + strings.Join(colunas, ", ") + `
 FROM {E}.` + tabela + ` b WHERE ` + p.onde(b, alvo))
-	err := s.pool.QueryRow(ctx, consulta, b.args...).Scan(&c.total, &c.parciais[0], &c.parciais[1], &c.parciais[2])
+	err := s.pool.QueryRow(ctx, consulta, b.args...).Scan(c.alvos()...)
 	return c, err
 }
 
@@ -64,7 +102,7 @@ FROM {E}.` + tabela + ` b WHERE ` + p.onde(b, alvo))
 // planejador nunca é usada (erra de −94% a +120%).
 func (s *Servico) contar(ctx context.Context, p *plano) (contagem, error) {
 	if p.vazio {
-		return contagem{exato: true}, nil
+		return contagem{exato: true, nRecortes: recortesDa(p.estrutura)}, nil
 	}
 	var limite *int64
 	menor := func(c contagem) {
@@ -107,7 +145,7 @@ func (s *Servico) contar(ctx context.Context, p *plano) (contagem, error) {
 		menor(c)
 	}
 	if limite != nil && *limite == 0 {
-		return contagem{exato: true}, nil
+		return contagem{exato: true, nRecortes: recortesDa(p.estrutura)}, nil
 	}
 
 	b := &sqlb{}
@@ -116,10 +154,16 @@ func (s *Servico) contar(ctx context.Context, p *plano) (contagem, error) {
 	if limite == nil || *limite > LimiteContagemExata {
 		teto = fmt.Sprintf(" LIMIT %d", TetoContagem+1)
 	}
-	consulta := s.sql(`SELECT count(*), count(*) FILTER (WHERE tem_celular), count(*) FILTER (WHERE tem_email), count(*) FILTER (WHERE tem_divida)
-FROM (SELECT b.tem_celular, b.tem_email, b.tem_divida FROM {E}.busca b WHERE ` + onde + teto + `) t`)
-	c := contagem{exato: true, limite: limite}
-	err := s.pool.QueryRow(ctx, consulta, b.args...).Scan(&c.total, &c.parciais[0], &c.parciais[1], &c.parciais[2])
+	c := contagem{exato: true, limite: limite, nRecortes: recortesDa(p.estrutura)}
+	// só colunas dos índices de cobertura: a contagem não visita a tabela
+	colunas, internas := []string{"count(*)"}, []string{"b.tem_celular", "b.tem_email", "b.tem_divida", "b.tem_fixo", "b.email_pessoal"}
+	for _, r := range recortes[:c.nRecortes] {
+		colunas = append(colunas, "count(*) FILTER (WHERE "+r+")")
+	}
+	internas = internas[:min(c.nRecortes, len(internas))]
+	consulta := s.sql(`SELECT ` + strings.Join(colunas, ", ") + `
+FROM (SELECT ` + strings.Join(internas, ", ") + ` FROM {E}.busca b WHERE ` + onde + teto + `) b`)
+	err := s.pool.QueryRow(ctx, consulta, b.args...).Scan(c.alvos()...)
 	if estourouTempo(err) {
 		return contagem{limite: limite}, nil
 	}
@@ -223,7 +267,7 @@ func ordemValida(o string, cat *catalogo) (string, error) {
 	case OrdemRelevancia, OrdemRecentes, OrdemAntigas, OrdemCapital, OrdemCapitalAsc, OrdemDivida, OrdemAleatoria:
 		return o, nil
 	case OrdemMunicipio, OrdemRazao:
-		if cat.estrutura < carga.EstruturaServico {
+		if cat.estrutura < carga.EstruturaFiltros {
 			return "", invalido("a ordem " + o + " fica disponível depois da próxima atualização da base")
 		}
 		return o, nil
@@ -234,7 +278,7 @@ func ordemValida(o string, cat *catalogo) (string, error) {
 // colunaRegime é a expressão do regime para a ficha (alias f = base_ativa);
 // nula em esquema anterior aos regimes.
 func (cat *catalogo) colunaRegime() string {
-	if cat.estrutura < carga.EstruturaServico {
+	if cat.estrutura < carga.EstruturaFiltros {
 		return "NULL::smallint"
 	}
 	return "(SELECT b.regime FROM {E}.busca b WHERE b.id = f.id)"
@@ -466,18 +510,15 @@ func (s *Servico) Detalhar(ctx context.Context, cnpjs []string, incluirPF bool) 
        coalesce(f.email, ''), coalesce(f.email_tipo, ''), f.qualidade,
        d.total::float8, coalesce(d.inscricoes, 0), coalesce(d.em_cobranca, 0)::float8, coalesce(d.regular, 0)::float8,
        coalesce(d.geral, false), coalesce(d.previdenciaria, false), coalesce(d.fgts, false), coalesce(d.ajuizada, false),
-       to_char(d.mais_antiga, 'YYYY-MM-DD'), `+cat.colunaRegime()+`
+       to_char(d.mais_antiga, 'YYYY-MM-DD'), `+cat.colunaRegime()+`, `+cat.colunasDatasSimples()+`
 FROM {E}.base_ativa f LEFT JOIN {E}.divida d ON d.cnpj = f.cnpj
 WHERE f.cnpj = ANY($1)`), pedidos)
 	if err != nil {
 		return Detalhes{}, traduzir(err)
 	}
-	type achado struct {
-		e      Empresa
-		basico string
-	}
 	achados := map[string]*achado{}
-	var basicos []string
+	var basicos, raizes, encontrados []string
+	raizVista := map[string]bool{}
 	var (
 		e                                   Empresa
 		basico, f1, t1, f2, t2              string
@@ -493,8 +534,15 @@ WHERE f.cnpj = ANY($1)`), pedidos)
 		&e.Capital, &e.Abertura, &e.SituacaoDesde, &e.Simples, &e.MEI, &cnae, &cnaes,
 		&e.Endereco.TipoLogradouro, &e.Endereco.Logradouro, &e.Endereco.Numero, &e.Endereco.Complemento, &e.Endereco.Bairro, &e.Endereco.CEP, &mun, &e.Endereco.UF,
 		&f1, &t1, &c1, &f2, &t2, &c2, &e.Email, &e.EmailTipo, &e.Qualidade,
-		&total, &inscr, &emCobranca, &regular, &geral, &prev, &fgts, &ajuizada, &maisAntiga, &regime}, func() error {
+		&total, &inscr, &emCobranca, &regular, &geral, &prev, &fgts, &ajuizada, &maisAntiga, &regime,
+		&e.SimplesOpcao, &e.SimplesExclusao, &e.MeiOpcao, &e.MeiExclusao}, func() error {
 		item := e
+		item.RegimesHistorico, item.DividasHistorico, item.Filiais = []RegimeAno{}, []DividaTrimestre{}, []Filial{}
+		encontrados = append(encontrados, item.CNPJ)
+		if !raizVista[basico] {
+			raizVista[basico] = true
+			raizes = append(raizes, basico)
+		}
 		item.Regime = NomeRegime(regime)
 		item.Natureza = Codigo{Codigo: natureza, Descricao: cat.natDesc[natureza]}
 		item.Porte = NomePorte(porte)
@@ -548,15 +596,24 @@ WHERE f.cnpj = ANY($1)`), pedidos)
 
 	if len(basicos) > 0 {
 		socios := map[string][]Socio{}
-		res, err := s.pool.Query(ctx, s.sql(`SELECT cnpj_basico, nome, qualificacao, to_char(desde, 'YYYY-MM-DD'), tipo, documento, representante
+		faixa := "NULL::smallint"
+		if cat.estrutura >= carga.EstruturaFicha {
+			faixa = "faixa_etaria"
+		}
+		res, err := s.pool.Query(ctx, s.sql(`SELECT cnpj_basico, nome, qualificacao, to_char(desde, 'YYYY-MM-DD'), tipo, documento, representante, `+faixa+`
 FROM {E}.socio WHERE cnpj_basico = ANY($1) ORDER BY cnpj_basico, nome`), basicos)
 		if err != nil {
 			return Detalhes{}, traduzir(err)
 		}
 		var so Socio
 		var b string
-		if _, err := pgx.ForEachRow(res, []any{&b, &so.Nome, &so.Qualificacao, &so.Desde, &so.Tipo, &so.Documento, &so.Representante}, func() error {
+		var codFaixa *int16
+		if _, err := pgx.ForEachRow(res, []any{&b, &so.Nome, &so.Qualificacao, &so.Desde, &so.Tipo, &so.Documento, &so.Representante, &codFaixa}, func() error {
 			so.Documento = texto.MascaraCPF(so.Documento) // CPF completo nunca sai em rota nenhuma
+			so.FaixaEtaria = nil
+			if codFaixa != nil {
+				so.FaixaEtaria = carga.FaixaEtaria(strconv.Itoa(int(*codFaixa)))
+			}
 			socios[b] = append(socios[b], so)
 			return nil
 		}); err != nil {
@@ -568,6 +625,15 @@ FROM {E}.socio WHERE cnpj_basico = ANY($1) ORDER BY cnpj_basico, nome`), basicos
 			}
 		}
 	}
+	if len(achados) > 0 {
+		porRaiz := map[string][]*achado{}
+		for _, a := range achados {
+			porRaiz[a.basico] = append(porRaiz[a.basico], a)
+		}
+		if err := s.completarFicha(ctx, cat, raizes, encontrados, porRaiz, achados); err != nil {
+			return Detalhes{}, traduzir(err)
+		}
+	}
 	for _, n := range pedidos {
 		if a := achados[n]; a != nil {
 			r.Itens = append(r.Itens, a.e)
@@ -576,6 +642,112 @@ FROM {E}.socio WHERE cnpj_basico = ANY($1) ORDER BY cnpj_basico, nome`), basicos
 		}
 	}
 	return r, nil
+}
+
+// achado é uma empresa da ficha em montagem.
+type achado struct {
+	e      Empresa
+	basico string
+}
+
+// colunasDatasSimples são as datas de opção e exclusão do Simples e do MEI
+// na ficha (alias f = base_ativa); nulas em esquema anterior a elas.
+func (cat *catalogo) colunasDatasSimples() string {
+	simples := "NULL::text, NULL::text"
+	if cat.estrutura >= carga.EstruturaFiltros {
+		simples = "to_char(f.simples_opcao, 'YYYY-MM-DD'), to_char(f.simples_exclusao, 'YYYY-MM-DD')"
+	}
+	mei := "NULL::text, NULL::text"
+	if cat.estrutura >= carga.EstruturaFicha {
+		mei = "to_char(f.mei_opcao, 'YYYY-MM-DD'), to_char(f.mei_exclusao, 'YYYY-MM-DD')"
+	}
+	return simples + ", " + mei
+}
+
+// completarFicha acrescenta às empresas achadas o histórico dos regimes (por
+// raiz), o histórico da dívida (por CNPJ, um item por trimestre guardado) e
+// os estabelecimentos ativos da mesma raiz. Os históricos ficam vazios em
+// esquema anterior à EstruturaFicha.
+func (s *Servico) completarFicha(ctx context.Context, cat *catalogo, raizes, cnpjs []string, porRaiz map[string][]*achado, porCNPJ map[string]*achado) error {
+	if cat.estrutura >= carga.EstruturaFicha {
+		res, err := s.pool.Query(ctx, s.sql(`SELECT cnpj_basico, ano, regime FROM {E}.regime_ano WHERE cnpj_basico = ANY($1) ORDER BY cnpj_basico, ano`), raizes)
+		if err != nil {
+			return err
+		}
+		var raiz string
+		var ano, regime int16
+		if _, err := pgx.ForEachRow(res, []any{&raiz, &ano, &regime}, func() error {
+			if nome := NomeRegime(&regime); nome != nil {
+				for _, a := range porRaiz[raiz] {
+					a.e.RegimesHistorico = append(a.e.RegimesHistorico, RegimeAno{Ano: int(ano), Regime: *nome})
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+
+		if len(cat.trimestres) > 0 {
+			retratos := map[string]map[string]DividaTrimestre{}
+			res, err := s.pool.Query(ctx, s.sql(`SELECT cnpj, referencia, total::float8, inscricoes FROM {E}.divida_hist WHERE cnpj = ANY($1)`), cnpjs)
+			if err != nil {
+				return err
+			}
+			var cnpj string
+			var d DividaTrimestre
+			if _, err := pgx.ForEachRow(res, []any{&cnpj, &d.Referencia, &d.Total, &d.Inscricoes}, func() error {
+				if retratos[cnpj] == nil {
+					retratos[cnpj] = map[string]DividaTrimestre{}
+				}
+				retratos[cnpj][d.Referencia] = d
+				return nil
+			}); err != nil {
+				return err
+			}
+			for cnpj, a := range porCNPJ {
+				for _, ref := range cat.trimestres {
+					d, ok := retratos[cnpj][ref]
+					if !ok {
+						d = DividaTrimestre{Referencia: ref} // sem dívida naquele trimestre
+					}
+					a.e.DividasHistorico = append(a.e.DividasHistorico, d)
+				}
+			}
+		}
+	}
+
+	// estabelecimentos da mesma raiz: a faixa de CNPJ da raiz usa o índice
+	// único de cnpj (o CNPJ tem 14 caracteres, dígitos e letras maiúsculas) e
+	// a raiz é conferida de novo
+	res, err := s.pool.Query(ctx, s.sql(`SELECT r.b, t.n, x.cnpj, x.nome_fantasia, x.abertura, x.municipio, x.uf, x.matriz, x.divida
+FROM unnest($1::text[]) AS r(b)
+CROSS JOIN LATERAL (SELECT count(*)::int AS n FROM {E}.base_ativa f
+                    WHERE f.cnpj BETWEEN r.b || '000000' AND r.b || 'ZZZZZZ' AND f.cnpj_basico = r.b) t
+CROSS JOIN LATERAL (SELECT f.cnpj, nullif(f.nome_fantasia, '') AS nome_fantasia, to_char(f.data_inicio, 'YYYY-MM-DD') AS abertura,
+                           coalesce(f.municipio, 0) AS municipio, f.uf, f.matriz, d.total::float8 AS divida
+                    FROM {E}.base_ativa f LEFT JOIN {E}.divida d ON d.cnpj = f.cnpj
+                    WHERE f.cnpj BETWEEN r.b || '000000' AND r.b || 'ZZZZZZ' AND f.cnpj_basico = r.b
+                    ORDER BY f.cnpj LIMIT `+strconv.Itoa(MaximoFiliais)+`) x
+ORDER BY r.b, x.cnpj`), raizes)
+	if err != nil {
+		return err
+	}
+	var raiz string
+	var total, mun int
+	var fl Filial
+	_, err = pgx.ForEachRow(res, []any{&raiz, &total, &fl.CNPJ, &fl.NomeFantasia, &fl.Abertura, &mun, &fl.UF, &fl.Matriz, &fl.DividaTotal}, func() error {
+		fl.Situacao = "ativa"
+		fl.Municipio = ""
+		if m := cat.munPorCod[mun]; m != nil {
+			fl.Municipio = m.Nome
+		}
+		for _, a := range porRaiz[raiz] {
+			a.e.FiliaisTotal = total
+			a.e.Filiais = append(a.e.Filiais, fl)
+		}
+		return nil
+	})
+	return err
 }
 
 // Empresa responde GET /v1/empresas/{cnpj}.

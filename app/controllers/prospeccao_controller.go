@@ -759,6 +759,9 @@ func GetProspItem(ctx iris.Context) {
 		handleDBError(ctx, err)
 		return
 	}
+	if it.Dados != nil {
+		it.Dados.CompletarColecoes() // retrato anterior aos históricos e filiais: listas vazias
+	}
 	ctx.JSON(it)
 }
 

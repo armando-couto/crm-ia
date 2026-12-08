@@ -5,11 +5,13 @@ import { useConsultaAdiada } from '../../composables/useConsultaAdiada'
 import { nivelCnaeLabels, type Catalogo, type CatalogoCnae } from '../../types-prospeccao'
 import BuscaChips from './BuscaChips.vue'
 import { formatarCnae } from './filtros'
+import { ehTodosDe, ordenarOpcoes, rotuloNivel, rotuloTodosDe } from './cnae'
 
 /**
  * Seletor de CNAE: busca por palavra ("restaurante") ou por código ("5611"),
- * várias escolhas em chips e a opção de marcar um nível inteiro (divisão,
- * grupo ou classe), que vira prefixo no filtro.
+ * várias escolhas em chips e a opção de marcar um nível inteiro (seção,
+ * divisão, grupo ou classe), que vira prefixo no filtro. Seção e divisão
+ * aparecem como "Todos de …" ("G" = todo o comércio; "45" = tudo de veículos).
  */
 const props = defineProps<{ modelValue: CatalogoCnae[]; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [itens: CatalogoCnae[]] }>()
@@ -20,7 +22,8 @@ const busca = useConsultaAdiada(
   { atraso: 250 }
 )
 
-const opcoes = computed<CatalogoCnae[]>(() => (busca.dados.value?.itens ?? []).map((c) => ({ ...c, codigo: String(c.codigo) })))
+/** Nível inteiro vai pelo `prefixo` quando o catálogo informa ("G", "45"). */
+const opcoes = computed<CatalogoCnae[]>(() => ordenarOpcoes(busca.dados.value?.itens ?? []))
 
 function buscar(texto: string) {
   if (texto.length < 2) busca.limpar()
@@ -47,9 +50,13 @@ function atualizar(itens: CatalogoCnae[]) {
 }
 
 const chave = (c: CatalogoCnae) => c.codigo
-const rotulo = (c: CatalogoCnae) => (c.descricao ? `${formatarCnae(c.codigo)} ${c.descricao}` : `CNAE ${formatarCnae(c.codigo)}`)
-const detalhe = (c: CatalogoCnae) =>
-  c.nivel === 'subclasse' ? 'Subclasse' : `${nivelCnaeLabels[c.nivel]} inteira: todas as atividades que começam com ${c.codigo}`
+const rotulo = (c: CatalogoCnae) =>
+  ehTodosDe(c) ? rotuloTodosDe(c) : c.descricao ? `${formatarCnae(c.codigo)} ${c.descricao}` : `CNAE ${formatarCnae(c.codigo)}`
+const detalhe = (c: CatalogoCnae) => {
+  if (c.nivel === 'subclasse') return 'Subclasse'
+  if (c.nivel === 'secao') return `Seção ${c.codigo} inteira: todas as divisões e atividades da seção`
+  return `${nivelCnaeLabels[c.nivel]} inteira: todas as atividades que começam com ${c.codigo}`
+}
 </script>
 
 <template>
@@ -71,16 +78,23 @@ const detalhe = (c: CatalogoCnae) =>
   >
     <template #opcao="{ item }">
       <span class="linha">
-        <span class="codigo">{{ formatarCnae(item.codigo) }}</span>
-        <span class="descricao">{{ item.descricao }}</span>
-        <span v-if="item.nivel !== 'subclasse'" class="badge blue nivel">{{ nivelCnaeLabels[item.nivel] }} inteira</span>
+        <span class="codigo">{{ ehTodosDe(item) ? rotuloNivel(item) : formatarCnae(item.codigo) }}</span>
+        <span class="descricao">{{ ehTodosDe(item) ? rotuloTodosDe(item) : item.descricao }}</span>
+        <span v-if="ehTodosDe(item)" class="badge green nivel">todos</span>
+        <span v-else-if="item.nivel !== 'subclasse'" class="badge blue nivel">{{ nivelCnaeLabels[item.nivel] }} inteira</span>
       </span>
       <span v-if="bloqueada(item) && !modelValue.some((s) => s.codigo === item.codigo)" class="coberta">{{ bloqueada(item) }}</span>
     </template>
     <template #chip="{ item }">
-      <strong class="chip-codigo">{{ formatarCnae(item.codigo) }}</strong>
-      <span>{{ item.descricao }}</span>
-      <span v-if="item.nivel !== 'subclasse'" class="chip-nivel">({{ nivelCnaeLabels[item.nivel].toLowerCase() }} inteira)</span>
+      <template v-if="ehTodosDe(item)">
+        <strong class="chip-codigo">{{ rotuloNivel(item) }}</strong>
+        <span>{{ rotuloTodosDe(item) }}</span>
+      </template>
+      <template v-else>
+        <strong class="chip-codigo">{{ formatarCnae(item.codigo) }}</strong>
+        <span>{{ item.descricao }}</span>
+        <span v-if="item.nivel !== 'subclasse'" class="chip-nivel">({{ nivelCnaeLabels[item.nivel].toLowerCase() }} inteira)</span>
+      </template>
     </template>
     <template v-if="busca.erro.value" #rodape>
       <span class="error-text">{{ busca.erro.value }}</span>
@@ -116,6 +130,7 @@ const detalhe = (c: CatalogoCnae) =>
 .chip-codigo {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
+  white-space: nowrap;
 }
 .chip-nivel {
   opacity: 0.75;

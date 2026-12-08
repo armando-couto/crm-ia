@@ -38,10 +38,14 @@ var (
 const (
 	// Geracao muda quando o gerador muda: base de geração antiga é refeita
 	// na subida.
-	Geracao        = "2"
+	Geracao        = "3"
 	PrefixoVersao  = "amostra-"
 	ReferenciaCNPJ = "2026-11"
 	ReferenciaPGFN = "2026-T3"
+	// ReferenciaCNPJAnterior e ReferenciaPGFNAnterior identificam a base
+	// "anterior" inventada para a variação de GET /v1/estatisticas.
+	ReferenciaCNPJAnterior = "2026-10"
+	ReferenciaPGFNAnterior = "2026-T2"
 	// ReferenciaRegimes identifica os regimes tributários inventados.
 	ReferenciaRegimes = "amostra"
 	esquemaCarga      = "carga_amostra"
@@ -114,9 +118,15 @@ func s(v string) any {
 	return v
 }
 
-// Linhas é a base gerada, no formato das tabelas de carga.
+// TrimestresPGFN são os trimestres do histórico da dívida da amostra, do
+// mais antigo ao em uso (ReferenciaPGFN).
+var TrimestresPGFN = []string{"2025-T4", "2026-T1", "2026-T2", ReferenciaPGFN}
+
+// Linhas é a base gerada, no formato das tabelas de carga. DividasHistorico
+// tem os retratos dos trimestres anteriores ao em uso (referencia, cnpj,
+// total, inscricoes); o do trimestre em uso sai da própria dívida agregada.
 type Linhas struct {
-	Empresas, Estabelecimentos, Simples, Socios, Dividas, Regimes [][]any
+	Empresas, Estabelecimentos, Simples, Socios, Dividas, Regimes, DividasHistorico [][]any
 }
 
 // Tipos de logradouro e nomes de rua da amostra (fictícios, com acento para
@@ -137,6 +147,10 @@ func regimesDaRaiz(raiz int, basico string, simples, mei, pf bool, natureza, por
 	ecf := func(ano int, regime int16) {
 		ecfs = append(ecfs, []any{basico, fmt.Sprintf("%d", ano), fmt.Sprintf("%d", regime)})
 	}
+	// datas do MEI com gerador próprio (a sequência de h fica igual à das
+	// gerações anteriores)
+	m := gerador(7_500_000 + raiz)
+	var meiOpcao, meiExclusao any
 	switch {
 	case simples || mei:
 		opcao := data(2008 + h.n(15))
@@ -145,7 +159,14 @@ func regimesDaRaiz(raiz int, basico string, simples, mei, pf bool, natureza, por
 			opcao = data(2021)
 			ecf(2019, carga.RegimeLucroPresumido)
 		}
-		simplesLinha = []any{basico, sn(simples), sn(mei), opcao, nil}
+		if mei {
+			meiOpcao = opcao // MEI desde a opção pelo Simples
+		} else if m.chance(30) {
+			// foi MEI e cresceu: desenquadrado do MEI, segue no Simples
+			ano := 2010 + m.n(8)
+			meiOpcao, meiExclusao = fmt.Sprintf("%04d-%02d-%02d", ano, 1+m.n(12), 1+m.n(28)), fmt.Sprintf("%04d-%02d-%02d", ano+2+m.n(5), 1+m.n(12), 1+m.n(28))
+		}
+		simplesLinha = []any{basico, sn(simples), sn(mei), opcao, nil, meiOpcao, meiExclusao}
 	case pf:
 	case natureza == "2046":
 		ecf(2022, carga.RegimeLucroPresumido)
@@ -153,7 +174,7 @@ func regimesDaRaiz(raiz int, basico string, simples, mei, pf bool, natureza, por
 	default:
 		x := h.n(100)
 		if x < 45 {
-			simplesLinha = []any{basico, "N", "N", data(2010), data(2016 + h.n(8))} // já foi optante
+			simplesLinha = []any{basico, "N", "N", data(2010), data(2016 + h.n(8)), nil, nil} // já foi optante
 		}
 		switch {
 		case x < 15:
@@ -167,8 +188,18 @@ func regimesDaRaiz(raiz int, basico string, simples, mei, pf bool, natureza, por
 		case porte == "05" && x < 75:
 			ecf(2023, carga.RegimeLucroPresumido)
 			ecf(2023, carga.RegimeLucroReal) // forma mista: o real vence no empate
+			ecf(2021, carga.RegimeLucroReal) // anos anteriores: histórico da ficha
+			ecf(2022, carga.RegimeLucroReal)
 		case x < 70:
-			ecf(2023+h.n(2), carga.RegimeLucroPresumido)
+			ano := 2023 + h.n(2)
+			ecf(ano, carga.RegimeLucroPresumido)
+			// anos anteriores (histórico da ficha), um deles no lucro real
+			ecf(ano-2, carga.RegimeLucroPresumido)
+			if m.chance(40) {
+				ecf(ano-1, carga.RegimeLucroReal)
+			} else {
+				ecf(ano-1, carga.RegimeLucroPresumido)
+			}
 		case x < 78:
 			ecf(2024, carga.RegimeLucroArbitrado)
 		case x < 88:
@@ -236,8 +267,10 @@ func Gerar() Linhas {
 					qualificacao = []string{"16", "10", "05"}[i%3] // presidente, diretor, administrador
 				}
 				numero := raiz*10 + i
+				// faixa etária (3 a 9: 21 a 30 anos até mais de 80) com gerador próprio
+				faixa := gerador(8_000_000 + numero)
 				l.Socios = append(l.Socios, []any{basico, "pf", fmt.Sprintf("Sócio Exemplo %03d", numero), fmt.Sprintf("***%06d**", numero),
-					qualificacao, fmt.Sprintf("%04d-%02d-%02d", 2000+g.n(26), 1+g.n(12), 1+g.n(28)), nil})
+					qualificacao, fmt.Sprintf("%04d-%02d-%02d", 2000+g.n(26), 1+g.n(12), 1+g.n(28)), nil, fmt.Sprintf("%d", 3+faixa.n(7))})
 			}
 		}
 
@@ -337,7 +370,70 @@ func Gerar() Linhas {
 			}
 		}
 	}
+	l.DividasHistorico = historicoDividas(l)
 	return l
+}
+
+// historicoDividas inventa os retratos da dívida dos trimestres anteriores
+// ao em uso, com gerador próprio por CNPJ: quem deve hoje já devia antes
+// (valor menor, às vezes sem dívida naquele trimestre) e alguns
+// estabelecimentos sem dívida hoje já deveram e quitaram.
+func historicoDividas(l Linhas) [][]any {
+	type soma struct {
+		centavos   int64
+		inscricoes int
+	}
+	atuais := map[string]*soma{}
+	var ordem []string
+	for _, d := range l.Dividas {
+		cnpj := d[0].(string)
+		var reais, cent int64
+		fmt.Sscanf(d[6].(string), "%d.%d", &reais, &cent)
+		if atuais[cnpj] == nil {
+			atuais[cnpj] = &soma{}
+			ordem = append(ordem, cnpj)
+		}
+		atuais[cnpj].centavos += reais*100 + cent
+		atuais[cnpj].inscricoes++
+	}
+	var linhas [][]any
+	valor := func(c int64) string { return fmt.Sprintf("%d.%02d", c/100, c%100) }
+	anteriores := TrimestresPGFN[:len(TrimestresPGFN)-1]
+	for _, cnpj := range ordem {
+		a := atuais[cnpj]
+		var semente uint64
+		for _, c := range cnpj {
+			semente = semente*31 + uint64(c)
+		}
+		h := gerador(semente)
+		for k, ref := range anteriores {
+			atras := len(anteriores) - k // trimestres antes do em uso
+			if h.chance(20 * atras) {
+				continue // ainda não devia naquele trimestre
+			}
+			c := a.centavos * int64(100-6*atras) / 100
+			linhas = append(linhas, []any{ref, cnpj, valor(c), fmt.Sprintf("%d", max(1, a.inscricoes-atras/2))})
+		}
+	}
+	// dívidas quitadas: estabelecimentos sem dívida hoje que deviam antes
+	for _, e := range l.Estabelecimentos {
+		cnpj := e[0].(string)
+		if atuais[cnpj] != nil {
+			continue
+		}
+		h := gerador(5_000_000 + uint64(len(cnpj)))
+		for _, c := range cnpj {
+			h = gerador(uint64(h)*131 + uint64(c))
+		}
+		if !h.chance(3) {
+			continue
+		}
+		c := int64(50_000 + h.n(5_000_000))
+		for _, ref := range anteriores[:1+h.n(len(anteriores))] {
+			linhas = append(linhas, []any{ref, cnpj, valor(c), "1"})
+		}
+	}
+	return linhas
 }
 
 func sn(v bool) string {
@@ -352,6 +448,35 @@ func tf(v bool) string {
 		return "t"
 	}
 	return "f"
+}
+
+// registrarBases grava em "bases" a base de amostra em uso e uma base
+// "anterior" inventada a partir dela (sem as aberturas de 2026-07 em diante,
+// sem os sócios que entraram a partir de 2025-07 e com a dívida do trimestre
+// anterior), para GET /v1/estatisticas ter variação. As linhas de amostras
+// anteriores são apagadas. Sem a tabela de controle (banco sem a migração)
+// não faz nada.
+func registrarBases(ctx context.Context, conn carga.Executor) error {
+	var existe bool
+	if err := conn.QueryRow(ctx, `SELECT to_regclass('public.bases') IS NOT NULL`).Scan(&existe); err != nil || !existe {
+		return err
+	}
+	e := carga.EsquemaAmostra
+	if _, err := conn.Exec(ctx, `DELETE FROM bases WHERE esquema = $1`, e); err != nil {
+		return err
+	}
+	if _, err := conn.Exec(ctx, fmt.Sprintf(`INSERT INTO bases (versao, esquema, amostra, empresas_ativas, socios, empresas_com_divida, divida_total,
+  referencia_cnpj, referencia_pgfn, referencia_regimes, atualizada_em)
+SELECT $1, $2, true,
+       (SELECT count(*) FROM %[1]s.base_ativa WHERE data_inicio IS NULL OR data_inicio < DATE '2026-07-01'),
+       (SELECT count(*) FROM %[1]s.socio WHERE desde IS NULL OR desde < DATE '2025-07-01'),
+       (SELECT count(*) FROM %[1]s.divida_hist WHERE referencia = $3),
+       (SELECT coalesce(sum(total), 0) FROM %[1]s.divida_hist WHERE referencia = $3),
+       $4, $3, $5, (SELECT atualizada_em FROM %[1]s.meta) - interval '30 days'`, e),
+		PrefixoVersao+"anterior-"+Geracao, e, ReferenciaPGFNAnterior, ReferenciaCNPJAnterior, ReferenciaRegimes); err != nil {
+		return err
+	}
+	return carga.RegistrarBase(ctx, conn, e)
 }
 
 // Pronta diz se a base de amostra desta geração já existe.
@@ -423,8 +548,30 @@ func Montar(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := carga.AgregarRegimes(ctx, conn, esquemaCarga, esquemaCarga+".regime"); err != nil {
 		return err
 	}
+	// histórico da dívida: os trimestres anteriores inventados mais o em uso
+	for _, c := range []string{
+		fmt.Sprintf(`CREATE TABLE %s.dividas_hist (arq text, referencia text, cnpj text, total text, inscricoes text)`, esquemaCarga),
+	} {
+		if _, err := conn.Exec(ctx, c); err != nil {
+			return err
+		}
+	}
+	if err := carga.InserirLinhas(ctx, conn, esquemaCarga, "dividas_hist", "amostra", []string{"referencia", "cnpj", "total", "inscricoes"}, l.DividasHistorico); err != nil {
+		return fmt.Errorf("amostra, histórico da dívida: %w", err)
+	}
+	for _, c := range []string{
+		fmt.Sprintf(`CREATE TABLE %[1]s.historico AS
+SELECT referencia, cnpj, total::numeric(18,2) AS total, inscricoes::int AS inscricoes FROM %[1]s.dividas_hist
+UNION ALL SELECT '%[2]s', cnpj, total, inscricoes FROM %[1]s.divida`, esquemaCarga, ReferenciaPGFN),
+		fmt.Sprintf(`CREATE TABLE %s.trimestres AS SELECT unnest(ARRAY['%s']::text[]) AS referencia`, esquemaCarga, strings.Join(TrimestresPGFN, "','")),
+	} {
+		if _, err := conn.Exec(ctx, c); err != nil {
+			return err
+		}
+	}
 	if err := carga.Construir(ctx, conn, carga.Construcao{
 		Destino: carga.EsquemaAmostra, Carga: esquemaCarga, Divida: esquemaCarga + ".divida", Regimes: esquemaCarga + ".regime",
+		DividaHistorico: esquemaCarga + ".historico", DividaTrimestres: esquemaCarga + ".trimestres",
 		Versao:         fmt.Sprintf("%s%s-%x", PrefixoVersao, Geracao, time.Now().UnixNano()),
 		ReferenciaCNPJ: ReferenciaCNPJ, ReferenciaPGFN: ReferenciaPGFN, ReferenciaRegimes: ReferenciaRegimes, Amostra: true,
 	}); err != nil {
@@ -432,6 +579,9 @@ func Montar(ctx context.Context, pool *pgxpool.Pool) error {
 	}
 	if err := carga.Trocar(ctx, conn, carga.EsquemaAmostra); err != nil {
 		return err
+	}
+	if err := registrarBases(ctx, conn); err != nil {
+		return fmt.Errorf("amostra, registro da base: %w", err)
 	}
 	if _, err := conn.Exec(ctx, fmt.Sprintf(`DROP SCHEMA IF EXISTS %s CASCADE`, esquemaCarga)); err != nil {
 		return err

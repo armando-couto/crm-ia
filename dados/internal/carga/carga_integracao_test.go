@@ -305,6 +305,26 @@ func TestCicloDeCargaCompleto(t *testing.T) {
 	if n := consultar[int](t, pool, `SELECT count(*) FROM prospec.busca WHERE tem_divida`); n != 1 {
 		t.Fatalf("com dívida = %d", n)
 	}
+	// ficha: faixa etária dos sócios, datas do MEI, histórico da dívida e
+	// total da dívida na meta
+	if r := consultar[string](t, pool, `SELECT string_agg(nome || ':' || coalesce(faixa_etaria::text, '-'), ' ' ORDER BY nome) FROM prospec.socio`); r != "SOCIO EXEMPLO DOIS:4 SOCIO EXEMPLO UM:5" {
+		t.Fatalf("faixa etária dos sócios = %s", r)
+	}
+	if r := consultar[string](t, pool, `SELECT coalesce(to_char(mei_opcao, 'YYYY-MM-DD'), '-') || '|' || coalesce(to_char(simples_opcao, 'YYYY-MM-DD'), '-') FROM prospec.base_ativa WHERE cnpj = $1`, cnpjDe("00000004", "0001")); r != "2015-06-10|2015-06-10" {
+		t.Fatalf("datas do MEI = %s", r)
+	}
+	if r := consultar[string](t, pool, `SELECT string_agg(referencia, ' ' ORDER BY referencia) FROM pgfn.trimestres`); r != "2026-T3" {
+		t.Fatalf("trimestres guardados = %s", r)
+	}
+	if r := consultar[string](t, pool, `SELECT string_agg(cnpj || ':' || referencia || ':' || total || ':' || inscricoes, ' ' ORDER BY cnpj, referencia) FROM prospec.divida_hist`); r != cnpjDe("00000001", "0001")+":2026-T3:1500.50:1" {
+		t.Fatalf("histórico da dívida = %s", r)
+	}
+	if r := consultar[string](t, pool, `SELECT divida_total::text || '|' || estrutura FROM prospec.meta`); r != "1500.50|"+strconv.Itoa(EstruturaServico) {
+		t.Fatalf("meta = %s", r)
+	}
+	if r := consultar[string](t, pool, `SELECT string_agg(empresas_ativas || '/' || socios || '/' || empresas_com_divida || '/' || divida_total || '/' || referencia_pgfn, ' ' ORDER BY atualizada_em) FROM bases WHERE esquema = 'prospec'`); r != "5/2/1/1500.50/2026-T3" {
+		t.Fatalf("bases registradas = %s", r)
+	}
 	// ordem física (uf, municipio, cnae, cnpj) = ordem do id
 	if n := consultar[int](t, pool, `SELECT count(*) FROM (SELECT id, row_number() OVER (ORDER BY uf, municipio, cnae, cnpj) AS pos FROM prospec.base_ativa) x WHERE id <> pos`); n != 0 {
 		t.Fatalf("%d linhas fora da ordem (uf, municipio, cnae, cnpj)", n)
@@ -354,6 +374,21 @@ func TestCicloDeCargaCompleto(t *testing.T) {
 	}
 	if n := consultar[int](t, pool, `SELECT count(*) FROM prospec.busca WHERE tem_divida`); n != 2 {
 		t.Fatalf("com dívida depois da PGFN = %d", n)
+	}
+	// o trimestre novo entra no histórico; o anterior continua (a raiz 1
+	// quitou, as raízes 2 e 5 passaram a dever, o devedor fora da base fica
+	// fora da ficha)
+	if r := consultar[string](t, pool, `SELECT string_agg(referencia, ' ' ORDER BY referencia) FROM prospec.divida_trimestre`); r != "2026-T3 2026-T4" {
+		t.Fatalf("trimestres na base = %s", r)
+	}
+	if r := consultar[string](t, pool, `SELECT string_agg(left(cnpj, 8) || ':' || referencia || ':' || total, ' ' ORDER BY cnpj, referencia) FROM prospec.divida_hist`); r != "00000001:2026-T3:1500.50 00000002:2026-T4:100.00 00000005:2026-T4:999.99" {
+		t.Fatalf("histórico da dívida depois da PGFN = %s", r)
+	}
+	if n := consultar[int](t, pool, `SELECT count(*) FROM pgfn.historico`); n != 4 {
+		t.Fatalf("pgfn.historico com %d linhas, esperadas 4", n)
+	}
+	if r := consultar[string](t, pool, `SELECT string_agg(empresas_com_divida || '/' || referencia_pgfn, ' ' ORDER BY atualizada_em) FROM bases WHERE esquema = 'prospec'`); r != "1/2026-T3 2/2026-T4" {
+		t.Fatalf("bases registradas depois da PGFN = %s", r)
 	}
 
 	// 5. mês novo com um arquivo fora do leiaute (29 campos): aborta a

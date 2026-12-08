@@ -136,11 +136,18 @@ type Filtros struct {
 	SocioNome string `json:"socio_nome,omitempty"`
 }
 
-// Parciais são os recortes da contagem; nulos quando o total é "teto".
+// Parciais são os recortes da contagem; nulos quando o total é "teto" (e,
+// os novos, também em base construída antes deles).
 type Parciais struct {
 	ComCelular *int64 `json:"com_celular"`
 	ComEmail   *int64 `json:"com_email"`
 	ComDivida  *int64 `json:"com_divida"`
+	// ComFixo: ao menos um telefone fixo (indefinido conta como fixo).
+	ComFixo *int64 `json:"com_fixo"`
+	// ComEmailCorporativo: tem e-mail fora dos provedores gratuitos;
+	// ComEmailPessoal: e-mail de provedor gratuito.
+	ComEmailCorporativo *int64 `json:"com_email_corporativo"`
+	ComEmailPessoal     *int64 `json:"com_email_pessoal"`
 }
 
 // Contagem é a resposta de POST /v1/empresas/contagem. total_modo "exato":
@@ -173,6 +180,36 @@ type Socio struct {
 	Tipo          string  `json:"tipo"`
 	Documento     string  `json:"documento"`
 	Representante string  `json:"representante,omitempty"`
+	// FaixaEtaria é o rótulo da faixa da Receita ("41 a 50 anos"); null
+	// para pessoa jurídica, estrangeiro ou base construída antes do campo.
+	FaixaEtaria *string `json:"faixa_etaria"`
+}
+
+// RegimeAno é um ano declarado na ECF (regimes tributários da Receita).
+type RegimeAno struct {
+	Ano    int    `json:"ano"`
+	Regime string `json:"regime"`
+}
+
+// DividaTrimestre é o retrato da dívida ativa do CNPJ num trimestre da PGFN
+// carregado (total 0 e inscricoes 0 quando não devia naquele trimestre).
+type DividaTrimestre struct {
+	Referencia string  `json:"referencia"`
+	Total      float64 `json:"total"`
+	Inscricoes int     `json:"inscricoes"`
+}
+
+// Filial é um estabelecimento ativo da mesma raiz de CNPJ (inclusive o
+// próprio e a matriz).
+type Filial struct {
+	CNPJ         string   `json:"cnpj"`
+	NomeFantasia *string  `json:"nome_fantasia"`
+	Abertura     *string  `json:"abertura"`
+	Municipio    string   `json:"municipio"`
+	UF           string   `json:"uf"`
+	Matriz       bool     `json:"matriz"`
+	Situacao     string   `json:"situacao"`
+	DividaTotal  *float64 `json:"divida_total"`
 }
 
 type Divida struct {
@@ -224,6 +261,49 @@ type Empresa struct {
 	Qualidade        int        `json:"qualidade"`
 	Referencia       string     `json:"referencia"`
 	Regime           *string    `json:"regime"`
+
+	// Datas do Simples e do MEI (arquivo do Simples da Receita); as do MEI
+	// ficam null em base construída antes delas.
+	SimplesOpcao    *string `json:"simples_opcao"`
+	SimplesExclusao *string `json:"simples_exclusao"`
+	MeiOpcao        *string `json:"mei_opcao"`
+	MeiExclusao     *string `json:"mei_exclusao"`
+	// RegimesHistorico: todos os anos declarados na ECF, do mais antigo ao
+	// mais recente.
+	RegimesHistorico []RegimeAno `json:"regimes_historico"`
+	// DividasHistorico: um item por trimestre da PGFN guardado, do mais
+	// antigo ao em uso.
+	DividasHistorico []DividaTrimestre `json:"dividas_historico"`
+	// Filiais: estabelecimentos ativos da mesma raiz, na ordem do CNPJ (a
+	// matriz costuma ser o primeiro), no máximo MaximoFiliais; FiliaisTotal
+	// conta todos.
+	Filiais      []Filial `json:"filiais"`
+	FiliaisTotal int      `json:"filiais_total"`
+}
+
+// MaximoFiliais é o número de estabelecimentos da mesma raiz na ficha.
+const MaximoFiliais = 50
+
+// Estatisticas é a resposta de GET /v1/estatisticas: os números da base em
+// uso e a variação, em porcentagem, contra a base anterior (null quando não
+// há base anterior registrada ou ela tinha zero).
+type Estatisticas struct {
+	EmpresasAtivas    int64      `json:"empresas_ativas"`
+	Socios            int64      `json:"socios"`
+	EmpresasComDivida int64      `json:"empresas_com_divida"`
+	DividaTotal       float64    `json:"divida_total"`
+	ReferenciaCNPJ    *string    `json:"referencia_cnpj"`
+	ReferenciaPGFN    *string    `json:"referencia_pgfn"`
+	ReferenciaRegimes *string    `json:"referencia_regimes"`
+	AtualizadaEm      *time.Time `json:"atualizada_em"`
+	Variacao          Variacao   `json:"variacao"`
+}
+
+// Variacao é a variação percentual de cada número contra a base anterior.
+type Variacao struct {
+	EmpresasAtivas    *float64 `json:"empresas_ativas"`
+	Socios            *float64 `json:"socios"`
+	EmpresasComDivida *float64 `json:"empresas_com_divida"`
 }
 
 // EmpresaPrevia é a linha da prévia gratuita: sem contato e sem nomes de
@@ -289,10 +369,14 @@ type Base struct {
 	UFs               []string   `json:"ufs"`
 }
 
+// ItemCnae é um item do catálogo de CNAEs: seção (letra), divisão, grupo,
+// classe ou subclasse. Prefixo é o valor que filtra o item em
+// filtros.cnae_prefixos ("G", "45", "4711302").
 type ItemCnae struct {
 	Codigo    string `json:"codigo"`
 	Descricao string `json:"descricao"`
 	Nivel     string `json:"nivel"`
+	Prefixo   string `json:"prefixo"`
 }
 
 type ItemMunicipio struct {

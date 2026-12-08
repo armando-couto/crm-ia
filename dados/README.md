@@ -35,6 +35,7 @@ Testes: `go test -race ./...`. Os de integração usam PostgreSQL de verdade (`C
 | `DADOS_DIR_TRABALHO` | `/trabalho` | onde ficam os zips até a troca de base |
 | `DADOS_CARGA_AUTOMATICA` | `true` | confere as fontes na subida e a cada 6 h |
 | `DADOS_AMOSTRA` | `false` | serve a base fictícia embutida; ignora a carga automática e nunca acessa a rede |
+| `DADOS_GOVBR_CHAVE` | vazio | chave da API do dados.gov.br: localiza a pasta do CNPJ pelo conjunto *Cadastro Nacional da Pessoa Jurídica - CNPJ* (recurso "Inscrições no CNPJ"); sem ela, ou se o portal falhar, vale `DADOS_CNPJ_URL` |
 | `DADOS_UFS` | vazio (Brasil) | recorte de UFs (`CE,SP`): menos disco e menos tempo |
 | `DADOS_CONEXOES` | `2` | downloads simultâneos (1 a 4) |
 | `DADOS_DISCO_MINIMO_GB` | `70` | espaço livre que o operador declara existir no disco do PostgreSQL (o serviço não enxerga o disco do host) |

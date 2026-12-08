@@ -227,7 +227,7 @@ Regras da busca:
 
 ### 3.4 Configuração
 
-`PORT` (7896), `APP_ENV`, `DATABASE_URL`, `DADOS_TOKEN`, `DADOS_CNPJ_URL` (padrão o WebDAV acima), `DADOS_PGFN_URL` (padrão o host da PGFN), `DADOS_DIR_TRABALHO` (`/trabalho`), `DADOS_CARGA_AUTOMATICA` (`true`: confere fontes na subida e a cada 6 h), `DADOS_AMOSTRA` (`false`), `DADOS_UFS` (vazio), `DADOS_CONEXOES` (2).
+`PORT` (7896), `APP_ENV`, `DATABASE_URL`, `DADOS_TOKEN`, `DADOS_GOVBR_CHAVE` (chave da API do dados.gov.br; com ela a pasta da Receita é descoberta no conjunto `cadastro-nacional-da-pessoa-juridica---cnpj`), `DADOS_CNPJ_URL` (padrão o WebDAV acima; definida, ignora o catálogo), `DADOS_PGFN_URL` (padrão o host da PGFN), `DADOS_DIR_TRABALHO` (`/trabalho`), `DADOS_CARGA_AUTOMATICA` (`true`: confere fontes na subida e a cada 6 h), `DADOS_AMOSTRA` (`false`), `DADOS_UFS` (vazio), `DADOS_CONEXOES` (2).
 
 ---
 

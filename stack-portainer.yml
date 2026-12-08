@@ -210,6 +210,7 @@ services:
       DATABASE_URL: postgres://${DADOS_DB_USER:-crmia_dados}:${DADOS_DB_PASSWORD}@${PGHOST:-postgres}:${PGPORT:-5432}/${DADOS_DB_NAME:-crmia_dados}?sslmode=${PGSSLMODE:-disable}
       DADOS_TOKEN: ${DADOS_TOKEN}
       DADOS_CNPJ_URL: ${DADOS_CNPJ_URL:-}
+      DADOS_GOVBR_CHAVE: ${DADOS_GOVBR_CHAVE:-}
       DADOS_PGFN_URL: ${DADOS_PGFN_URL:-}
       DADOS_DIR_TRABALHO: /trabalho
       DADOS_CARGA_AUTOMATICA: ${DADOS_CARGA_AUTOMATICA:-true}

@@ -408,7 +408,8 @@ func (e *execucao) descobrirPGFN(ctx context.Context) (string, []ArquivoRemoto, 
 }
 
 func (e *execucao) descobrirCNPJ(ctx context.Context) (string, []ArquivoRemoto, error) {
-	refs, err := e.s.Cliente.ReferenciasCNPJ(ctx, e.s.cfg.CNPJURL)
+	base := e.s.enderecoCNPJ(ctx)
+	refs, err := e.s.Cliente.ReferenciasCNPJ(ctx, base)
 	if err != nil {
 		return "", nil, fmt.Errorf("listagem do CNPJ: %w", err)
 	}
@@ -416,7 +417,7 @@ func (e *execucao) descobrirCNPJ(ctx context.Context) (string, []ArquivoRemoto, 
 		if i == 3 {
 			break
 		}
-		arquivos, err := e.s.Cliente.ArquivosCNPJ(ctx, e.s.cfg.CNPJURL, ref)
+		arquivos, err := e.s.Cliente.ArquivosCNPJ(ctx, base, ref)
 		if err != nil {
 			return "", nil, fmt.Errorf("listagem do CNPJ %s: %w", ref, err)
 		}

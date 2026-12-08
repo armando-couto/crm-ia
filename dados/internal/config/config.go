@@ -17,6 +17,10 @@ import (
 const (
 	CNPJURLPadrao = "https://arquivos.receitafederal.gov.br/public.php/dav/files/YggdBLfdninEJX9/"
 	PGFNURLPadrao = "https://dadosabertos.pgfn.gov.br/"
+	// CatalogoCNPJPadrao é o conjunto "Cadastro Nacional da Pessoa Jurídica -
+	// CNPJ" no Portal de Dados Abertos (dados.gov.br). O recurso "Inscrições
+	// no CNPJ" dele aponta para a pasta da Receita.
+	CatalogoCNPJPadrao = "https://dados.gov.br/dados/api/publico/conjuntos-dados/cadastro-nacional-da-pessoa-juridica---cnpj"
 )
 
 // Config é tudo que o serviço precisa para carregar e servir a base.
@@ -27,7 +31,14 @@ type Config struct {
 	Token       string
 
 	CNPJURL string
-	PGFNURL string
+	// CNPJURLFixa diz que DADOS_CNPJ_URL foi definida: o catálogo do
+	// dados.gov.br não é consultado.
+	CNPJURLFixa bool
+	// CatalogoCNPJ e ChaveDadosGovBR localizam a pasta da Receita pelo
+	// dados.gov.br a cada ciclo (a API do portal exige a chave gratuita).
+	CatalogoCNPJ    string
+	ChaveDadosGovBR string
+	PGFNURL         string
 	// DirTrabalho guarda os zips baixados até a troca de base.
 	DirTrabalho string
 	// CargaAutomatica confere as fontes na subida e a cada IntervaloCarga.
@@ -65,6 +76,9 @@ func Carregar() (Config, error) {
 		DatabaseURL:            texto("DATABASE_URL", ""),
 		Token:                  texto("DADOS_TOKEN", ""),
 		CNPJURL:                comBarra(texto("DADOS_CNPJ_URL", CNPJURLPadrao)),
+		CNPJURLFixa:            strings.TrimSpace(os.Getenv("DADOS_CNPJ_URL")) != "",
+		CatalogoCNPJ:           texto("DADOS_CATALOGO_CNPJ", CatalogoCNPJPadrao),
+		ChaveDadosGovBR:        texto("DADOS_GOVBR_CHAVE", ""),
 		PGFNURL:                comBarra(texto("DADOS_PGFN_URL", PGFNURLPadrao)),
 		DirTrabalho:            texto("DADOS_DIR_TRABALHO", "/trabalho"),
 		CargaAutomatica:        booleano("DADOS_CARGA_AUTOMATICA", true),
